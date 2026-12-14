@@ -1,0 +1,68 @@
+name: CI
+
+"on":
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend quality and tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: cronpulse
+          POSTGRES_PASSWORD: cronpulse_ci_password
+          POSTGRES_DB: cronpulse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cronpulse -d cronpulse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      APP_SECRET_KEY: ci-only-secret-key-with-at-least-32-characters
+      DATABASE_URL: postgresql+psycopg://cronpulse:cronpulse_ci_password@localhost:5432/cronpulse_test
+      TEST_DATABASE_URL: postgresql+psycopg://cronpulse:cronpulse_ci_password@localhost:5432/cronpulse_test
+      LOG_LEVEL: WARNING
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.15"
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --frozen --python 3.14
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      - name: Run tests
+        run: uv run pytest
+
+  docker:
+    name: Backend image build
+    runs-on: ubuntu-latest
+    needs: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build backend image
+        run: docker build --tag cronpulse-backend:ci backend
