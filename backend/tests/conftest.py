@@ -1,10 +1,12 @@
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -131,3 +133,62 @@ def ready_client(
         **testclient_kwargs(),
     ) as test_client:
         yield test_client
+
+
+def _sync_database_url(settings: Settings) -> str:
+    return settings.database_url.get_secret_value().replace(
+        "postgresql+psycopg://", "postgresql://", 1
+    )
+
+
+@pytest.fixture
+def database(
+    test_settings: Settings, migrated_database: None
+) -> Callable[[], psycopg.Connection[Any]]:
+    def connect() -> psycopg.Connection[Any]:
+        return psycopg.connect(_sync_database_url(test_settings), autocommit=True)
+
+    return connect
+
+
+@pytest.fixture
+def clean_database(
+    test_settings: Settings,
+    migrated_database: None,
+    database: Callable[[], psycopg.Connection[Any]],
+) -> Iterator[None]:
+    def truncate() -> None:
+        with database() as connection:
+            connection.execute(
+                "TRUNCATE TABLE rate_limit_events, sessions, users RESTART IDENTITY CASCADE"
+            )
+
+    truncate()
+    yield
+    truncate()
+
+
+@pytest.fixture
+def client_factory(
+    test_settings: Settings,
+    clean_database: None,
+) -> Iterator[Callable[[Settings | None], TestClient]]:
+    with ExitStack() as stack:
+
+        def factory(settings: Settings | None = None) -> TestClient:
+            return stack.enter_context(
+                TestClient(
+                    create_app(settings or test_settings),
+                    raise_server_exceptions=False,
+                    **testclient_kwargs(),
+                )
+            )
+
+        yield factory
+
+
+@pytest.fixture
+def auth_client(
+    client_factory: Callable[[Settings | None], TestClient],
+) -> TestClient:
+    return client_factory()
