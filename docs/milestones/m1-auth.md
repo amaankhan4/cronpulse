@@ -149,8 +149,10 @@ and a 32-byte session token digest. The raw password and raw session token are n
 - No CORS setup; the planned dashboard is same-origin behind Caddy.
 - No browser end-to-end test yet; M1 uses TestClient and a real HTTP smoke flow.
 - No Caddy/production Compose, TLS termination, or edge rate limits yet (M7).
-- GitHub Actions has not been observed running for this commit; the first push will trigger
-  the workflow. CI must not be described as green until it actually runs.
+- GitHub Actions run
+  [`49625108378`](https://github.com/amaankhan4/cronpulse/actions/runs/49625108378)
+  completed successfully for the initial push, including backend quality/tests and the Docker
+  image build.
 - M2 (monitors and secrets) and later milestones have not started.
 
 ## Review checklist

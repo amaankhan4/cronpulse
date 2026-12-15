@@ -550,7 +550,8 @@ Estimates assume focused full-time implementation with AI assistance; review tur
   parsing; body/security-header hardening; and log redaction.
 - Verification was run against PostgreSQL 17 and the Compose API: 60 backend tests pass,
   Ruff passes, `alembic check` reports no drift, migration `0002_auth` downgrades and
-  re-applies, and real HTTP checks cover cookies, CSRF, revocation, and body limits.
+  re-applies, and real HTTP checks cover cookies, CSRF, revocation, and body limits. The
+  first GitHub Actions run (49625108378) completed successfully, including the Docker build.
 - The trusted-proxy parsing (`TRUSTED_PROXY_CIDRS`) added in M1 is the prerequisite for the
   M3 source-CIDR allowlist.
 - Next milestone: **M2 only** (monitor CRUD, one-time heartbeat URL, secret hashing, tenant-
