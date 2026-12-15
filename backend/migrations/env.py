@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
 from app.core.platform import compatible_loop_factory
+from app.db import models  # noqa: F401 - register models with Base.metadata
 from app.db.base import Base
 
 config = context.config

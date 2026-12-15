@@ -4,9 +4,10 @@ import time
 import uuid
 
 from fastapi.responses import JSONResponse
-from starlette.datastructures import MutableHeaders
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.config import Settings
 from app.core.errors import build_error_content
 from app.core.request_context import request_id_var
 
@@ -14,6 +15,7 @@ logger = logging.getLogger("app.access")
 
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _HEARTBEAT_PREFIXES = ("/api/v1/hb/", "/hb/")
+_DOCUMENTATION_PATHS = ("/docs", "/redoc", "/openapi.json")
 
 
 def _new_request_id() -> str:
@@ -107,3 +109,135 @@ class RequestContextMiddleware:
                 },
             )
             request_id_var.reset(token)
+
+
+class BodySizeLimitMiddleware:
+    """Reject request bodies over the configured cap before route handling.
+
+    The body is buffered only when one is present, up to ``max_bytes``. CronPulse's
+    API bodies are small JSON documents, so this safely covers clients that send a
+    misleading Content-Length or use chunked transfer encoding.
+    """
+
+    def __init__(self, app: ASGIApp, *, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        content_length = headers.get("content-length")
+        has_transfer_encoding = headers.get("transfer-encoding") is not None
+
+        if content_length is not None:
+            try:
+                declared_length = int(content_length)
+            except ValueError:
+                await self._reject(
+                    scope,
+                    receive,
+                    send,
+                    status_code=400,
+                    code="invalid_request",
+                    message="Invalid Content-Length header.",
+                )
+                return
+            if declared_length > self.max_bytes:
+                await self._reject(scope, receive, send)
+                return
+            if declared_length == 0 and not has_transfer_encoding:
+                await self.app(scope, receive, send)
+                return
+        elif not has_transfer_encoding:
+            await self.app(scope, receive, send)
+            return
+
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > self.max_bytes:
+                await self._reject(scope, receive, send)
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
+
+        replayed = False
+
+        async def replay_receive() -> Message:
+            nonlocal replayed
+            if replayed:
+                return {"type": "http.disconnect"}
+            replayed = True
+            return {
+                "type": "http.request",
+                "body": bytes(body),
+                "more_body": False,
+            }
+
+        await self.app(scope, replay_receive, send)
+
+    async def _reject(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+        *,
+        status_code: int = 413,
+        code: str = "request_too_large",
+        message: str = "Request body is too large.",
+    ) -> None:
+        response = JSONResponse(
+            status_code=status_code,
+            content=build_error_content(code=code, message=message),
+            headers={"Cache-Control": "no-store"},
+        )
+        await response(scope, receive, send)
+
+
+class SecurityHeadersMiddleware:
+    """Apply defensive response headers for browser-facing API responses."""
+
+    def __init__(self, app: ASGIApp, *, settings: Settings) -> None:
+        self.app = app
+        self.settings = settings
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path", ""))
+        documentation_request = path.startswith(_DOCUMENTATION_PATHS)
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.setdefault("X-Frame-Options", "DENY")
+                headers.setdefault("Referrer-Policy", "no-referrer")
+                headers.setdefault(
+                    "Permissions-Policy",
+                    "camera=(), microphone=(), geolocation=()",
+                )
+                headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+                if not documentation_request:
+                    headers.setdefault(
+                        "Content-Security-Policy",
+                        "default-src 'none'; frame-ancestors 'none'; "
+                        "base-uri 'none'; form-action 'none'",
+                    )
+                if self.settings.app_env == "production":
+                    headers.setdefault(
+                        "Strict-Transport-Security",
+                        "max-age=31536000; includeSubDomains",
+                    )
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)

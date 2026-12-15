@@ -1,8 +1,10 @@
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -42,6 +44,15 @@ class Settings(BaseSettings):
     db_lock_timeout_ms: int = Field(default=2000, ge=100, le=60_000)
     db_idle_in_transaction_timeout_ms: int = Field(default=30_000, ge=1_000, le=600_000)
 
+    session_ttl_days: int = Field(default=14, ge=1, le=90)
+    session_cookie_secure: bool | None = None
+    max_request_body_bytes: int = Field(default=64 * 1024, ge=1024, le=1024 * 1024)
+    auth_rate_window_seconds: int = Field(default=15 * 60, ge=60, le=24 * 60 * 60)
+    login_email_rate_limit: int = Field(default=5, ge=1, le=100)
+    login_ip_rate_limit: int = Field(default=20, ge=1, le=1_000)
+    register_ip_rate_limit: int = Field(default=10, ge=1, le=1_000)
+    trusted_proxy_cidrs: str = ""
+
     @field_validator("app_secret_key")
     @classmethod
     def validate_secret_key(cls, value: SecretStr) -> SecretStr:
@@ -64,9 +75,63 @@ class Settings(BaseSettings):
             raise ValueError("APP_BASE_URL must start with http:// or https://")
         return value.rstrip("/")
 
+    @field_validator("trusted_proxy_cidrs")
+    @classmethod
+    def validate_trusted_proxy_cidrs(cls, value: str) -> str:
+        for item in value.split(","):
+            if item.strip():
+                try:
+                    ip_network(item.strip(), strict=False)
+                except ValueError as exc:
+                    raise ValueError(f"Invalid TRUSTED_PROXY_CIDRS entry: {item.strip()}") from exc
+        return value
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> Settings:
+        if self.app_env != "production":
+            return self
+        if not self.app_base_url.startswith("https://"):
+            raise ValueError("APP_BASE_URL must use https:// in production")
+        if self.session_cookie_secure is False:
+            raise ValueError("SESSION_COOKIE_SECURE cannot be disabled in production")
+        return self
+
     @property
     def docs_enabled(self) -> bool:
         return self.app_env != "production"
+
+    @property
+    def cookie_secure(self) -> bool:
+        if self.session_cookie_secure is not None:
+            return self.session_cookie_secure
+        return self.app_env == "production"
+
+    @property
+    def session_cookie_name(self) -> str:
+        prefix = "__Host-" if self.app_env == "production" else ""
+        return f"{prefix}cronpulse_session"
+
+    @property
+    def csrf_cookie_name(self) -> str:
+        prefix = "__Host-" if self.app_env == "production" else ""
+        return f"{prefix}cronpulse_csrf"
+
+    @property
+    def session_ttl_seconds(self) -> int:
+        return self.session_ttl_days * 24 * 60 * 60
+
+    @property
+    def allowed_origin(self) -> str:
+        parts = urlsplit(self.app_base_url)
+        return f"{parts.scheme}://{parts.netloc}"
+
+    @property
+    def trusted_proxy_networks(self) -> tuple[IPv4Network | IPv6Network, ...]:
+        return tuple(
+            ip_network(item.strip(), strict=False)
+            for item in self.trusted_proxy_cidrs.split(",")
+            if item.strip()
+        )
 
 
 @lru_cache

@@ -34,12 +34,14 @@ class AppError(Exception):
         code: str,
         message: str,
         details: Any | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.details = details
+        self.headers = headers
 
 
 def build_error_content(
@@ -64,11 +66,15 @@ def _error_response(
     code: str,
     message: str,
     details: Any | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
+    response_headers = {"Cache-Control": "no-store"}
+    if headers:
+        response_headers.update(headers)
     return JSONResponse(
         status_code=status_code,
         content=build_error_content(code=code, message=message, details=details),
-        headers={"Cache-Control": "no-store"},
+        headers=response_headers,
     )
 
 
@@ -94,6 +100,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             code=exc.code,
             message=exc.message,
             details=exc.details,
+            headers=exc.headers,
         )
 
     @app.exception_handler(StarletteHTTPException)

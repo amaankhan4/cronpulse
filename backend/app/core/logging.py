@@ -1,8 +1,9 @@
 import json
 import logging
+import re
 import sys
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 from app.core.request_context import get_request_id
 
@@ -36,6 +37,28 @@ _RESERVED_LOG_KEYS = frozenset(
 )
 
 
+_REDACTION_PATTERNS: Final = (
+    (re.compile(r"\$argon2(?:id|i|d)\$[^\s\"',)\]]+"), "[redacted-argon2-hash]"),
+    (re.compile(r"cp_hb_[A-Za-z0-9_-]+"), "[redacted-heartbeat-token]"),
+    (
+        re.compile(r"\bv1\.[0-9a-fA-F-]{36}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"),
+        "[redacted-csrf-token]",
+    ),
+    (
+        re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
+        "[redacted-email]",
+    ),
+)
+
+
+def redact_sensitive_text(value: str) -> str:
+    """Remove secrets and account identifiers from log messages and tracebacks."""
+
+    for pattern, replacement in _REDACTION_PATTERNS:
+        value = pattern.sub(replacement, value)
+    return value
+
+
 class JsonFormatter(logging.Formatter):
     """Emit one JSON object per log line, suitable for log aggregation."""
 
@@ -50,7 +73,7 @@ class JsonFormatter(logging.Formatter):
             .replace("+00:00", "Z"),
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": redact_sensitive_text(record.getMessage()),
             "service": self.service,
         }
 
@@ -61,10 +84,10 @@ class JsonFormatter(logging.Formatter):
         for key, value in record.__dict__.items():
             if key in _RESERVED_LOG_KEYS or key.startswith("_") or key in payload:
                 continue
-            payload[key] = value
+            payload[key] = redact_sensitive_text(value) if isinstance(value, str) else value
 
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            payload["exception"] = redact_sensitive_text(self.formatException(record.exc_info))
 
         return json.dumps(payload, default=str, ensure_ascii=False)
 

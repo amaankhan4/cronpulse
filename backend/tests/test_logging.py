@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,6 +29,57 @@ def test_json_formatter_emits_structured_record() -> None:
     assert payload["request_id"] == "request-123"
     assert payload["monitor_id"] == "monitor-456"
     assert payload["timestamp"].endswith("Z")
+
+
+def test_formatter_redacts_emails_hashes_and_tokens() -> None:
+    email = "owner@example.com"
+    argon_hash = (
+        "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0c2FsdA$hashhashhashhashhashhashhashhashhash"
+    )
+    heartbeat_token = "cp_hb_secret-token-value"
+    csrf_token = "v1.123e4567-e89b-12d3-a456-426614174000.nonce.signature"
+    record = logging.LogRecord(
+        name="app.test",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=10,
+        msg="failed for %s with %s and %s and %s",
+        args=(email, argon_hash, heartbeat_token, csrf_token),
+        exc_info=None,
+    )
+
+    payload = json.loads(JsonFormatter(service="api").format(record))
+
+    assert email not in payload["message"]
+    assert argon_hash not in payload["message"]
+    assert heartbeat_token not in payload["message"]
+    assert csrf_token not in payload["message"]
+    assert "[redacted-email]" in payload["message"]
+    assert "[redacted-argon2-hash]" in payload["message"]
+
+
+def test_formatter_redacts_exception_text() -> None:
+    try:
+        raise RuntimeError("owner@example.com failed with $argon2id$secret-hash")
+    except RuntimeError:
+        exc_info = sys.exc_info()
+
+    record = logging.LogRecord(
+        name="app.test",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=10,
+        msg="unhandled exception",
+        args=(),
+        exc_info=exc_info,
+    )
+
+    payload = json.loads(JsonFormatter(service="api").format(record))
+
+    assert "owner@example.com" not in payload["exception"]
+    assert "$argon2id$secret-hash" not in payload["exception"]
+    assert "[redacted-email]" in payload["exception"]
+    assert "[redacted-argon2-hash]" in payload["exception"]
 
 
 def test_access_log_uses_route_template_without_path_value(
