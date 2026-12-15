@@ -528,14 +528,30 @@ Estimates assume focused full-time implementation with AI assistance; review tur
   proxies/load balancers hide the client, and another process on the same host can send the
   heartbeat. IP binding is therefore **not** authentication or execution proof; the heartbeat
   secret remains the credential.
-  - Recommended optional enhancement (post-MVP, or explicitly inserted into M3): per-monitor
-    **source CIDR allowlist**, default empty (allow all), opt-in per monitor. Validate IPv4
-    and IPv6 CIDRs; enforce after token lookup and before state changes; require an explicit
-    trusted-proxy configuration before honoring `X-Forwarded-For`; return a generic 403 for
+  - Approved optional enhancement for M3: per-monitor **source CIDR allowlist**, default
+    empty (allow all), opt-in per monitor. Validate IPv4 and IPv6 CIDRs; enforce after token
+    lookup and before state changes; require an explicit trusted-proxy configuration before
+    honoring `X-Forwarded-For` (M1 adds `TRUSTED_PROXY_CIDRS`); return a generic 403 for
     disallowed sources; show a dashboard warning about dynamic IPs and shared NAT.
   - Do not store raw source IPs long-term unless needed for a user-visible audit feature;
     treat them as personal data, with retention/redaction rules.
   - Stronger machine proof would require per-machine mTLS/TPM-style attestation. That is
     disproportionate for this MVP and would add certificate lifecycle management.
-  - Decision: defer the allowlist while M0/M1 proceed. It can be added without changing the
-    heartbeat token or execution-state model.
+  - Decision: **approved for implementation in M3.** It can be added without changing the
+    heartbeat token or execution-state model. It remains defense-in-depth, not proof that a
+    job executed on a particular machine.
+
+## 11. M1 delivery (2026-12-16)
+
+- Auth and tenancy are delivered for review in
+  [`docs/milestones/m1-auth.md`](milestones/m1-auth.md): `users`, `sessions`, and
+  `rate_limit_events`; register/login/logout/me; Argon2id; opaque sessions; signed
+  double-submit CSRF; Origin/Referer validation; race-safe Postgres throttling; trusted-proxy
+  parsing; body/security-header hardening; and log redaction.
+- Verification was run against PostgreSQL 17 and the Compose API: 60 backend tests pass,
+  Ruff passes, `alembic check` reports no drift, migration `0002_auth` downgrades and
+  re-applies, and real HTTP checks cover cookies, CSRF, revocation, and body limits.
+- The trusted-proxy parsing (`TRUSTED_PROXY_CIDRS`) added in M1 is the prerequisite for the
+  M3 source-CIDR allowlist.
+- Next milestone: **M2 only** (monitor CRUD, one-time heartbeat URL, secret hashing, tenant-
+  scoped repository tests). No M2 work has started.
