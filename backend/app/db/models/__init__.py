@@ -1,5 +1,6 @@
 from app.db.models.auth_session import AuthSession
+from app.db.models.monitor import Monitor, MonitorStatus
 from app.db.models.rate_limit_event import RateLimitEvent
 from app.db.models.user import User
 
-__all__ = ["AuthSession", "RateLimitEvent", "User"]
+__all__ = ["AuthSession", "Monitor", "MonitorStatus", "RateLimitEvent", "User"]

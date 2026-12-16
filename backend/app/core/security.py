@@ -65,6 +65,16 @@ def hash_session_token(token: str) -> bytes:
     return hashlib.sha256(token.encode("utf-8")).digest()
 
 
+def generate_heartbeat_token() -> str:
+    """Return a 256-bit bearer secret for a monitor heartbeat URL."""
+
+    return f"cp_hb_{secrets.token_urlsafe(32)}"
+
+
+def hash_heartbeat_token(token: str) -> bytes:
+    return hashlib.sha256(token.encode("utf-8")).digest()
+
+
 def _base64url_encode(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 

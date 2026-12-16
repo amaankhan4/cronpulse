@@ -11,6 +11,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.db.models.auth_session import AuthSession
+    from app.db.models.monitor import Monitor
 
 
 class User(Base):
@@ -31,6 +32,11 @@ class User(Base):
     )
 
     sessions: Mapped[list[AuthSession]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    monitors: Mapped[list[Monitor]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
         passive_deletes=True,
