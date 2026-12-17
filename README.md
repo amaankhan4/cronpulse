@@ -4,11 +4,13 @@ CronPulse is a background-job reliability monitor. Customers send heartbeats fro
 running on their own infrastructure; CronPulse detects missed deadlines, records history,
 and sends email alerts. **CronPulse never executes or schedules customer workloads.**
 
-> **Status: M1 auth and tenancy — delivered for review.** Monitors, heartbeat ingestion, the
+> **Status: M2 monitors and secrets — delivered for review.** Monitors support CRUD,
+> pause/resume, heartbeat rotation, and one-time heartbeat URLs. Heartbeat ingestion, the
 > worker, email delivery, and the dashboard are not implemented yet. See
 > [`docs/phase-1-plan.md`](docs/phase-1-plan.md) and
 > [`docs/milestones/m0-foundation.md`](docs/milestones/m0-foundation.md),
-> [`docs/milestones/m1-auth.md`](docs/milestones/m1-auth.md).
+> [`docs/milestones/m1-auth.md`](docs/milestones/m1-auth.md),
+> [`docs/milestones/m2-monitors.md`](docs/milestones/m2-monitors.md).
 
 ## Planned MVP
 
@@ -57,7 +59,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health/ready
 Interactive API docs are available in development at <http://127.0.0.1:8000/docs>.
 API docs are disabled in production; configuration tests cover this.
 
-### Try the auth flow
+### Try the auth and monitor flow
 
 Register (the password must be at least 12 characters):
 
@@ -65,18 +67,31 @@ Register (the password must be at least 12 characters):
 $register = Invoke-WebRequest -Uri http://127.0.0.1:8000/api/v1/auth/register `
   -Method Post -ContentType 'application/json' `
   -Body '{"email":"owner@example.com","password":"correct horse battery staple"}' `
-  -SessionVariable session
+  -SessionVariable session -UseBasicParsing
 $csrf = ($session.Cookies.GetCookies('http://127.0.0.1:8000') |
   Where-Object Name -eq 'cronpulse_csrf').Value
 
 Invoke-RestMethod -Uri http://127.0.0.1:8000/api/v1/auth/me -WebSession $session
-Invoke-WebRequest -Uri http://127.0.0.1:8000/api/v1/auth/logout -Method Post `
+
+# The heartbeat_url is returned only once here (and on rotate-heartbeat).
+$monitor = Invoke-RestMethod -Uri http://127.0.0.1:8000/api/v1/monitors `
+  -Method Post -ContentType 'application/json' `
+  -Body '{"name":"Nightly backup","interval_seconds":3600,"grace_seconds":300}' `
   -WebSession $session -Headers @{ 'X-CSRF-Token' = $csrf }
+$monitor.heartbeat_url
+
+Invoke-WebRequest -Uri http://127.0.0.1:8000/api/v1/auth/logout -Method Post `
+  -WebSession $session -Headers @{ 'X-CSRF-Token' = $csrf } -UseBasicParsing
 ```
 
 Unsafe authenticated routes require both the signed CSRF cookie and a matching
 `X-CSRF-Token` header. Login and registration are CSRF-exempt but validate `Origin`/`Referer`
 when present. Production cookies use the `__Host-` prefix and `Secure`.
+
+Monitors store only a SHA-256 hash of the heartbeat token; the full URL is shown once at
+create/rotate with `Cache-Control: no-store` and is never returned by list or detail
+routes. The heartbeat action endpoints (`/start`, `/success`, `/fail`) arrive in M3, so the
+URL is not yet callable right after M2.
 
 Stop the stack:
 
@@ -118,7 +133,7 @@ The test suite uses a dedicated `cronpulse_test` database. On a fresh Compose vo
 created by `deploy/postgres/init/01-create-test-database.sql`; CI creates its own. Tests use
 real PostgreSQL, never SQLite, because correctness relies on row locks and PostgreSQL
 constraints. Tests are not skipped when the database is unavailable; setup fails with a
-diagnostic instead. Auth tests truncate the test tables between cases.
+diagnostic instead. Integration tests truncate the test tables between cases.
 
 Useful commands:
 
@@ -142,7 +157,7 @@ All runtime configuration comes from environment variables. See `.env.example`.
 |---|---|
 | `APP_ENV` | `development`, `test`, or `production` |
 | `APP_SECRET_KEY` | At least 32 characters; required, never committed |
-| `APP_BASE_URL` | Public base URL; used for Origin validation and later alert links |
+| `APP_BASE_URL` | Public base URL; used for Origin validation, one-time heartbeat URLs, and later alert links |
 | `DATABASE_URL` | `postgresql+psycopg://...` connection URL |
 | `TEST_DATABASE_URL` | Dedicated test database (tests only) |
 | `LOG_LEVEL` | Structured log threshold |
@@ -173,17 +188,21 @@ Customer job ──heartbeat──► FastAPI API ─────────►
                                            Worker process (M4)
 ```
 
-Current M1 foundation:
+Current M2 foundation:
 
 - FastAPI app factory with explicit settings injection for tests
 - PostgreSQL async engine with pool, connect, statement, lock, and idle-transaction timeouts
-- Alembic baseline + auth migrations; readiness verifies the schema is at the migration head
+- Alembic baseline + auth + monitors migrations; readiness verifies the schema is at the
+  migration head
 - Signup/login/logout/current-user API with Argon2id password hashes
 - Opaque 256-bit session cookies; only SHA-256 token hashes stored
 - Signed double-submit CSRF tokens bound to the server-side session
 - Postgres-backed, race-safe login and registration throttling with `Retry-After`
 - Optional trusted-proxy parsing; `X-Forwarded-For` is ignored by default
-- 64 KiB body cap, security headers, strict error envelope, and no-store auth responses
+- Monitor CRUD/lifecycle with a tenant-scoped repository, row locks, validation, and cursor
+  pagination
+- One-time heartbeat URLs with SHA-256 at-rest hashes and immediate rotation
+- 64 KiB body cap, security headers, strict error envelope, and no-store responses
 - Structured JSON logs with request IDs, route templates, and email/hash/token redaction
 - Non-root backend image, Compose dev stack, and CI workflow
 
@@ -194,8 +213,9 @@ backend/
   app/api/          HTTP routers and auth dependencies
   app/core/         settings, errors, security, logging, middleware, platform helpers
   app/db/           SQLAlchemy engine/session/Base and models
+  app/repositories/ tenant-scoped persistence
   app/schemas/      request/response models
-  app/services/     auth and rate-limit logic
+  app/services/     auth, rate-limit, monitor, and cursor logic
   migrations/       Alembic
   tests/            real-PostgreSQL integration and unit tests
 deploy/postgres/    local test-database bootstrap
@@ -212,24 +232,31 @@ docker-compose.yml  local development stack
   is intentionally readable by the SPA and is never accepted without the matching header.
 - Access logs use route templates; emails, Argon2 hashes, heartbeat tokens, and CSRF tokens
   are redacted from formatted logs and exception text.
+- Monitors store only a SHA-256 heartbeat token hash; the full URL appears once on create or
+  rotate with `Cache-Control: no-store`. Every monitor query is scoped by `user_id`, and
+  foreign IDs return `404 monitor_not_found`.
 - Throttling stores HMAC-SHA256 keys, not raw email addresses or IPs.
 - `X-Forwarded-For` is ignored unless the direct peer is in `TRUSTED_PROXY_CIDRS`. Keep that
   list limited to the actual reverse proxy.
 - Error responses hide internal exceptions and omit raw validation input.
 - PostgreSQL port `5432` is published for host-side development. Do not expose it publicly.
 
-Known M1 limitations:
+Known current limitations:
 
 - No email verification, password reset, or MFA (per the approved plan).
+- Heartbeat ingestion endpoints and execution/incident history arrive in M3; M2 heartbeat
+  URLs are not callable yet, and monitor `stats` fields are truthful empty values until the
+  M3 grouped query is added.
+- No per-user monitor cap yet; the proposed default of 100 still needs confirmation.
 - No Caddy/production Compose yet; TLS and edge limits arrive in M7.
-- Expired sessions and untouched rate-limit rows are not yet swept by the worker; indexes
-  and opportunistic cleanup are in place.
+- Expired sessions, untouched rate-limit rows, and monitor history retention are not yet
+  swept by the worker; indexes and opportunistic cleanup are in place.
 - Login throttling can temporarily block an account under a deliberate attack; this is the
   accepted trade-off for brute-force resistance.
 
 ## Roadmap
 
-M0 foundation → **M1 auth and tenancy (delivered)** → M2 monitors → M3 heartbeats and history
-(+ optional source-CIDR allowlist) → M4 worker/detection/incidents → M5 email outbox →
-M6 dashboard → M7 hardening and deployment docs → Phase 5 measured k6 load tests. Each
-milestone stops for review.
+M0 foundation → M1 auth and tenancy (delivered) → **M2 monitors and secrets (delivered)** →
+M3 heartbeats and history (+ optional source-CIDR allowlist) → M4 worker/detection/incidents
+→ M5 email outbox → M6 dashboard → M7 hardening and deployment docs → Phase 5 measured k6
+load tests. Each milestone stops for review.
