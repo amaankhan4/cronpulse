@@ -155,6 +155,17 @@ Direct database checks confirmed the stored 64-hex-character digest matches the 
 of the raw token, the raw token does not appear in the JSON row representation, rotation
 replaces the digest, and deletion removes the row.
 
+GitHub Actions:
+
+- The Node 20 deprecation annotations were resolved by updating `actions/checkout` to `v7`
+  and `astral-sh/setup-uv` to its Node 24 major tag `v7` (`1d25a9d`, `6e5219e`). Run
+  [`49847266651`](https://github.com/amaankhan4/cronpulse/actions/runs/49847266651) on
+  `6e5219e` succeeded with zero annotations after that action fix.
+- M2 run
+  [`49850360134`](https://github.com/amaankhan4/cronpulse/actions/runs/49850360134) for
+  `4bd9263` completed successfully: both **Backend quality and tests** and **Backend image
+  build** passed, and the annotations API returned `[]` for both checks.
+
 ## Important decisions and trade-offs
 
 1. **Database clock for deadlines.** All deadline and lifecycle timestamps are computed by
