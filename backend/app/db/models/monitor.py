@@ -20,6 +20,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -60,6 +61,7 @@ class Monitor(Base):
             name="next_due_at_consistent",
         ),
         CheckConstraint("char_length(btrim(name)) > 0", name="name_not_blank"),
+        CheckConstraint("cardinality(allowed_source_cidrs) <= 50", name="cidr_count"),
         Index(
             "ix_monitors_due",
             "next_due_at",
@@ -103,6 +105,12 @@ class Monitor(Base):
         nullable=False,
         default=True,
         server_default=text("true"),
+    )
+    allowed_source_cidrs: Mapped[list[str]] = mapped_column(
+        ARRAY(Text),
+        nullable=False,
+        default=list,
+        server_default=text("'{}'::text[]"),
     )
     heartbeat_token_hash: Mapped[bytes] = mapped_column(
         LargeBinary(32), nullable=False, unique=True

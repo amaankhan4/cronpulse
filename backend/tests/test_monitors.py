@@ -55,6 +55,7 @@ def test_create_monitor_returns_one_time_url_and_stores_only_hash(
     assert body["interval_seconds"] == 3600
     assert body["grace_seconds"] == 300
     assert body["alerts_enabled"] is False
+    assert body["allowed_source_cidrs"] == []
     assert body["status"] == "pending"
     assert body["paused_at"] is None
     assert body["next_due_at"] is not None
@@ -170,6 +171,28 @@ def test_patch_monitor_updates_fields_without_resetting_deadline(
     assert cleared.json()["name"] == "Renamed"
 
 
+def test_patch_source_cidrs_normalizes_replaces_and_clears(auth_client: TestClient) -> None:
+    assert register(auth_client).status_code == 201
+    created = create_monitor(auth_client).json()
+    monitor_id = created["id"]
+
+    updated = auth_client.patch(
+        f"/api/v1/monitors/{monitor_id}",
+        json={"allowed_source_cidrs": [" 198.51.100.9/24 ", "198.51.100.0/24", "2001:db8::/32"]},
+        headers=csrf_headers(auth_client),
+    )
+    assert updated.status_code == 200
+    assert updated.json()["allowed_source_cidrs"] == ["198.51.100.0/24", "2001:db8::/32"]
+
+    cleared = auth_client.patch(
+        f"/api/v1/monitors/{monitor_id}",
+        json={"allowed_source_cidrs": []},
+        headers=csrf_headers(auth_client),
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["allowed_source_cidrs"] == []
+
+
 def test_patch_schedule_resets_deadline_for_active_monitor(auth_client: TestClient) -> None:
     assert register(auth_client).status_code == 201
     created = create_monitor(auth_client, interval_seconds=3600, grace_seconds=300).json()
@@ -220,6 +243,12 @@ def test_create_validation_rejects_invalid_payloads(auth_client: TestClient) -> 
         monitor_payload(alerts_enabled="true"),
         monitor_payload(alerts_enabled=1),
         monitor_payload(alerts_enabled=None),
+        monitor_payload(allowed_source_cidrs="203.0.113.0/24"),
+        monitor_payload(allowed_source_cidrs=["not-a-cidr"]),
+        monitor_payload(allowed_source_cidrs=[""]),
+        monitor_payload(allowed_source_cidrs=["203.0.113.0/24\x00"]),
+        monitor_payload(allowed_source_cidrs=[123]),
+        monitor_payload(allowed_source_cidrs=[f"203.0.{index}.0/24" for index in range(51)]),
         monitor_payload(heartbeat_url=secret_marker),
         monitor_payload(heartbeat_token_hash=secret_marker),
         monitor_payload(status="healthy"),
@@ -263,6 +292,13 @@ def test_patch_validation_rejects_invalid_payloads(auth_client: TestClient) -> N
         {"grace_seconds": 604_801},
         {"alerts_enabled": None},
         {"alerts_enabled": "false"},
+        {"allowed_source_cidrs": None},
+        {"allowed_source_cidrs": "203.0.113.0/24"},
+        {"allowed_source_cidrs": ["not-a-cidr"]},
+        {"allowed_source_cidrs": [""]},
+        {"allowed_source_cidrs": ["203.0.113.0/24\x00"]},
+        {"allowed_source_cidrs": [123]},
+        {"allowed_source_cidrs": [f"203.0.{index}.0/24" for index in range(51)]},
         {"heartbeat_url": "not-allowed"},
         {"heartbeat_token_hash": "not-allowed"},
         {"status": "healthy"},
@@ -365,6 +401,7 @@ def test_monitor_routes_require_session(auth_client: TestClient) -> None:
         ("POST", f"/api/v1/monitors/{monitor_id}/resume", None),
         ("POST", f"/api/v1/monitors/{monitor_id}/rotate-heartbeat", None),
         ("DELETE", f"/api/v1/monitors/{monitor_id}", None),
+        ("GET", f"/api/v1/monitors/{monitor_id}/executions", None),
     ]
     for method, path, payload in cases:
         response = auth_client.request(method, path, json=payload)

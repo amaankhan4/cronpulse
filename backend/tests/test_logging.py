@@ -104,10 +104,10 @@ def test_unmatched_heartbeat_path_is_redacted(
     caplog.set_level(logging.INFO, logger="app.access")
     token = "cp_hb_never-log-this-token"
 
-    response = client.get(f"/api/v1/hb/{token}/success")
+    response = client.post(f"/api/v1/hb/{token}/success")
 
-    assert response.status_code == 404
+    assert response.status_code == 401
     access_records = [r for r in caplog.records if r.name == "app.access"]
     latest = access_records[-1]
-    assert latest.path == "<heartbeat-path-redacted>"  # type: ignore[attr-defined]
+    assert latest.path == "/hb/{token}/success"  # type: ignore[attr-defined]
     assert token not in str(latest.__dict__)

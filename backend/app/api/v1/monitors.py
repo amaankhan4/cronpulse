@@ -12,15 +12,19 @@ from app.api.deps import (
     require_csrf,
 )
 from app.core.config import Settings
-from app.db.models import Monitor, MonitorStatus
+from app.db.models import ExecutionStatus, Monitor, MonitorStatus
+from app.schemas.execution import ExecutionList, ExecutionRead
 from app.schemas.monitor import (
     MonitorCreate,
     MonitorCreated,
     MonitorList,
     MonitorRead,
+    MonitorStats,
     MonitorUpdate,
 )
 from app.services import monitors as monitor_service
+from app.services.executions import list_executions
+from app.services.stats import load_monitor_stats
 
 router = APIRouter(prefix="/monitors", tags=["monitors"])
 
@@ -34,13 +38,23 @@ def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
 
 
-def _read_monitor(monitor: Monitor) -> MonitorRead:
-    return MonitorRead.model_validate(monitor)
+async def _read_monitors(db: AsyncSession, monitors: list[Monitor]) -> list[MonitorRead]:
+    stats = await load_monitor_stats(db, [monitor.id for monitor in monitors])
+    return [
+        MonitorRead.model_validate(monitor).model_copy(
+            update={"stats": stats.get(monitor.id, MonitorStats())}
+        )
+        for monitor in monitors
+    ]
 
 
-def _created_monitor(monitor: Monitor, heartbeat_url: str) -> MonitorCreated:
+async def _read_monitor(db: AsyncSession, monitor: Monitor) -> MonitorRead:
+    return (await _read_monitors(db, [monitor]))[0]
+
+
+def _created_monitor(monitor: MonitorRead, heartbeat_url: str) -> MonitorCreated:
     return MonitorCreated(
-        **_read_monitor(monitor).model_dump(),
+        **monitor.model_dump(),
         heartbeat_url=heartbeat_url,
     )
 
@@ -66,7 +80,7 @@ async def create_monitor(
         payload=payload,
     )
     _no_store(response)
-    return _created_monitor(monitor, heartbeat_url)
+    return _created_monitor(await _read_monitor(db, monitor), heartbeat_url)
 
 
 @router.get(
@@ -89,11 +103,9 @@ async def list_monitors(
         cursor=cursor,
         limit=limit,
     )
+    items = await _read_monitors(db, monitors)
     _no_store(response)
-    return MonitorList(
-        items=[_read_monitor(monitor) for monitor in monitors],
-        next_cursor=next_cursor,
-    )
+    return MonitorList(items=items, next_cursor=next_cursor)
 
 
 @router.get(
@@ -113,7 +125,36 @@ async def get_monitor(
         monitor_id=monitor_id,
     )
     _no_store(response)
-    return _read_monitor(monitor)
+    return await _read_monitor(db, monitor)
+
+
+@router.get(
+    "/{monitor_id}/executions",
+    response_model=ExecutionList,
+    summary="List a monitor's execution history",
+)
+async def list_monitor_executions(
+    monitor_id: uuid.UUID,
+    response: Response,
+    auth: CurrentAuth,
+    db: DbSession,
+    status_filter: Annotated[ExecutionStatus | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    cursor: str | None = None,
+) -> ExecutionList:
+    executions, next_cursor = await list_executions(
+        db,
+        user_id=auth.user.id,
+        monitor_id=monitor_id,
+        status=status_filter,
+        cursor=cursor,
+        limit=limit,
+    )
+    _no_store(response)
+    return ExecutionList(
+        items=[ExecutionRead.model_validate(execution) for execution in executions],
+        next_cursor=next_cursor,
+    )
 
 
 @router.patch(
@@ -136,7 +177,7 @@ async def update_monitor(
         payload=payload,
     )
     _no_store(response)
-    return _read_monitor(monitor)
+    return await _read_monitor(db, monitor)
 
 
 @router.post(
@@ -157,7 +198,7 @@ async def pause_monitor(
         monitor_id=monitor_id,
     )
     _no_store(response)
-    return _read_monitor(monitor)
+    return await _read_monitor(db, monitor)
 
 
 @router.post(
@@ -178,7 +219,7 @@ async def resume_monitor(
         monitor_id=monitor_id,
     )
     _no_store(response)
-    return _read_monitor(monitor)
+    return await _read_monitor(db, monitor)
 
 
 @router.post(
@@ -201,7 +242,7 @@ async def rotate_monitor_heartbeat(
         monitor_id=monitor_id,
     )
     _no_store(response)
-    return _created_monitor(monitor, heartbeat_url)
+    return _created_monitor(await _read_monitor(db, monitor), heartbeat_url)
 
 
 @router.delete(

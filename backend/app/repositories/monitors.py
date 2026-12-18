@@ -65,6 +65,7 @@ class MonitorRepository:
         interval_seconds: int,
         grace_seconds: int,
         alerts_enabled: bool,
+        allowed_source_cidrs: list[str],
         heartbeat_token_hash: bytes,
     ) -> Monitor:
         statement = (
@@ -82,6 +83,7 @@ class MonitorRepository:
                 last_heartbeat_at=None,
                 status_changed_at=func.now(),
                 alerts_enabled=alerts_enabled,
+                allowed_source_cidrs=allowed_source_cidrs,
                 heartbeat_token_hash=heartbeat_token_hash,
                 last_alert_enqueued_at=None,
             )

@@ -47,6 +47,7 @@ async def create_monitor(
         interval_seconds=payload.interval_seconds,
         grace_seconds=payload.grace_seconds,
         alerts_enabled=payload.alerts_enabled,
+        allowed_source_cidrs=payload.allowed_source_cidrs,
         heartbeat_token_hash=hash_heartbeat_token(token),
     )
     await db.commit()

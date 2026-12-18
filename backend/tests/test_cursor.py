@@ -6,7 +6,12 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 
 from app.core.errors import AppError
-from app.services.cursor import decode_time_id_cursor, encode_time_id_cursor
+from app.services.cursor import (
+    decode_time_id_cursor,
+    decode_time_int_cursor,
+    encode_time_id_cursor,
+    encode_time_int_cursor,
+)
 
 
 def _encode_raw(value: object) -> str:
@@ -65,6 +70,41 @@ def test_cursor_encoding_requires_timezone_aware_timestamp() -> None:
 def test_invalid_cursors_raise_invalid_cursor_error(value: str) -> None:
     with pytest.raises(AppError) as exc_info:
         decode_time_id_cursor(value)
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.code == "invalid_cursor"
+
+
+def test_time_int_cursor_round_trips_and_validates() -> None:
+    timestamp = datetime(2026, 12, 16, 12, 34, 56, 789123, tzinfo=UTC)
+    encoded = encode_time_int_cursor(timestamp=timestamp, id=42)
+    decoded = decode_time_int_cursor(encoded)
+
+    assert decoded.timestamp == timestamp
+    assert decoded.id == 42
+    with pytest.raises(ValueError, match="positive bigint"):
+        encode_time_int_cursor(timestamp=timestamp, id=0)
+    with pytest.raises(ValueError, match="positive bigint"):
+        encode_time_int_cursor(timestamp=timestamp, id=True)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "not-a-cursor!",
+        _encode_raw([0, 0]),
+        _encode_raw([0, -1]),
+        _encode_raw([0, "1"]),
+        _encode_raw([0, True]),
+        _encode_raw([0, 2**63]),
+        _encode_raw([0, 1.5]),
+        _encode_raw([10**30, 1]),
+    ],
+)
+def test_invalid_time_int_cursors_are_rejected(value: str) -> None:
+    with pytest.raises(AppError) as exc_info:
+        decode_time_int_cursor(value)
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.code == "invalid_cursor"

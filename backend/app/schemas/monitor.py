@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from ipaddress import ip_network
 
 from pydantic import (
     BaseModel,
@@ -17,6 +18,7 @@ _MIN_INTERVAL_SECONDS = 10
 _MAX_INTERVAL_SECONDS = 2_592_000  # 30 days
 _MIN_GRACE_SECONDS = 0
 _MAX_GRACE_SECONDS = 604_800  # 7 days
+_MAX_SOURCE_CIDRS = 50
 
 
 def _clean_text(value: object, *, field_name: str, allow_blank: bool) -> object:
@@ -30,6 +32,29 @@ def _clean_text(value: object, *, field_name: str, allow_blank: bool) -> object:
     return cleaned if cleaned else None
 
 
+def _normalize_cidrs(value: object) -> object:
+    if not isinstance(value, list):
+        return value
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("Each source CIDR must be a string")
+        if "\x00" in item:
+            raise ValueError("Source CIDRs must not contain null characters")
+        trimmed = item.strip()
+        if not trimmed:
+            raise ValueError("Source CIDRs must not be blank")
+        try:
+            network = str(ip_network(trimmed, strict=False))
+        except ValueError:
+            raise ValueError("Invalid source CIDR") from None
+        if network not in seen:
+            seen.add(network)
+            normalized.append(network)
+    return normalized
+
+
 class MonitorCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -38,6 +63,10 @@ class MonitorCreate(BaseModel):
     interval_seconds: StrictInt = Field(ge=_MIN_INTERVAL_SECONDS, le=_MAX_INTERVAL_SECONDS)
     grace_seconds: StrictInt = Field(ge=_MIN_GRACE_SECONDS, le=_MAX_GRACE_SECONDS)
     alerts_enabled: StrictBool = True
+    allowed_source_cidrs: list[str] = Field(
+        default_factory=list,
+        max_length=_MAX_SOURCE_CIDRS,
+    )
 
     @field_validator("name", mode="before")
     @classmethod
@@ -48,6 +77,11 @@ class MonitorCreate(BaseModel):
     @classmethod
     def normalize_description(cls, value: object) -> object:
         return _clean_text(value, field_name="Description", allow_blank=True)
+
+    @field_validator("allowed_source_cidrs", mode="before")
+    @classmethod
+    def normalize_allowed_source_cidrs(cls, value: object) -> object:
+        return _normalize_cidrs(value)
 
 
 class MonitorUpdate(BaseModel):
@@ -62,6 +96,10 @@ class MonitorUpdate(BaseModel):
         default=None, ge=_MIN_GRACE_SECONDS, le=_MAX_GRACE_SECONDS
     )
     alerts_enabled: StrictBool | None = None
+    allowed_source_cidrs: list[str] | None = Field(
+        default=None,
+        max_length=_MAX_SOURCE_CIDRS,
+    )
 
     @field_validator("name", mode="before")
     @classmethod
@@ -75,23 +113,31 @@ class MonitorUpdate(BaseModel):
     def normalize_description(cls, value: object) -> object:
         return _clean_text(value, field_name="Description", allow_blank=True)
 
+    @field_validator("allowed_source_cidrs", mode="before")
+    @classmethod
+    def normalize_allowed_source_cidrs(cls, value: object) -> object:
+        if value is None:
+            return None
+        return _normalize_cidrs(value)
+
     @model_validator(mode="after")
     def validate_changes(self) -> MonitorUpdate:
         if not self.model_fields_set:
             raise ValueError("At least one field must be provided")
-        for field_name in ("name", "interval_seconds", "grace_seconds", "alerts_enabled"):
+        for field_name in (
+            "name",
+            "interval_seconds",
+            "grace_seconds",
+            "alerts_enabled",
+            "allowed_source_cidrs",
+        ):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"{field_name} cannot be null")
         return self
 
 
 class MonitorStats(BaseModel):
-    """Rolling run statistics.
-
-    M2 defines the response shape before execution and incident tables exist; every
-    monitor therefore has no runs and reports null/zero statistics until M3 wires the
-    grouped aggregation query.
-    """
+    """Rolling run statistics computed from the last seven days of history."""
 
     success_rate_7d: float | None = None
     succeeded_7d: int = 0
@@ -114,6 +160,7 @@ class MonitorRead(BaseModel):
     last_heartbeat_at: datetime | None
     status_changed_at: datetime
     alerts_enabled: bool
+    allowed_source_cidrs: list[str]
     created_at: datetime
     updated_at: datetime
     stats: MonitorStats = Field(default_factory=MonitorStats)
