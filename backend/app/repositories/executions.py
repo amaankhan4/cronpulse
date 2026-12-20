@@ -62,6 +62,18 @@ class ExecutionRepository:
         )
         return (await self.session.scalars(statement)).one()
 
+    async def list_running_for_update(self) -> list[Execution]:
+        statement = (
+            select(Execution)
+            .where(
+                Execution.monitor_id == self.monitor_id,
+                Execution.status == ExecutionStatus.running.value,
+            )
+            .order_by(Execution.id.asc())
+            .with_for_update()
+        )
+        return list((await self.session.scalars(statement)).all())
+
     async def update_fields(
         self,
         execution_id: uuid.UUID,

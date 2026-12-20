@@ -3,7 +3,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_client_ip, get_db
+from app.api.deps import get_app_settings, get_client_ip, get_db
+from app.core.config import Settings
 from app.schemas.heartbeat import (
     HeartbeatFailRequest,
     HeartbeatResponse,
@@ -17,6 +18,7 @@ router = APIRouter(prefix="/hb", tags=["heartbeats"])
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 ClientIp = Annotated[str, Depends(get_client_ip)]
+AppSettings = Annotated[Settings, Depends(get_app_settings)]
 
 
 def _no_store(response: Response) -> None:
@@ -33,6 +35,7 @@ async def heartbeat_start(
     response: Response,
     db: DbSession,
     client_ip: ClientIp,
+    settings: AppSettings,
     payload: HeartbeatStartRequest | None = None,
 ) -> HeartbeatResponse:
     result = await record_heartbeat(
@@ -43,6 +46,7 @@ async def heartbeat_start(
         duration_ms=None,
         message=None,
         client_ip=client_ip,
+        cooldown_seconds=settings.alert_cooldown_seconds,
     )
     _no_store(response)
     return result
@@ -58,6 +62,7 @@ async def heartbeat_success(
     response: Response,
     db: DbSession,
     client_ip: ClientIp,
+    settings: AppSettings,
     payload: HeartbeatSuccessRequest | None = None,
 ) -> HeartbeatResponse:
     result = await record_heartbeat(
@@ -68,6 +73,7 @@ async def heartbeat_success(
         duration_ms=payload.duration_ms if payload is not None else None,
         message=None,
         client_ip=client_ip,
+        cooldown_seconds=settings.alert_cooldown_seconds,
     )
     _no_store(response)
     return result
@@ -83,6 +89,7 @@ async def heartbeat_fail(
     response: Response,
     db: DbSession,
     client_ip: ClientIp,
+    settings: AppSettings,
     payload: HeartbeatFailRequest | None = None,
 ) -> HeartbeatResponse:
     result = await record_heartbeat(
@@ -93,6 +100,7 @@ async def heartbeat_fail(
         duration_ms=payload.duration_ms if payload is not None else None,
         message=payload.message if payload is not None else None,
         client_ip=client_ip,
+        cooldown_seconds=settings.alert_cooldown_seconds,
     )
     _no_store(response)
     return result

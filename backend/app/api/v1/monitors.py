@@ -14,6 +14,7 @@ from app.api.deps import (
 from app.core.config import Settings
 from app.db.models import ExecutionStatus, Monitor, MonitorStatus
 from app.schemas.execution import ExecutionList, ExecutionRead
+from app.schemas.incident import IncidentList, IncidentRead
 from app.schemas.monitor import (
     MonitorCreate,
     MonitorCreated,
@@ -24,6 +25,7 @@ from app.schemas.monitor import (
 )
 from app.services import monitors as monitor_service
 from app.services.executions import list_executions
+from app.services.incidents import list_incidents
 from app.services.stats import load_monitor_stats
 
 router = APIRouter(prefix="/monitors", tags=["monitors"])
@@ -153,6 +155,33 @@ async def list_monitor_executions(
     _no_store(response)
     return ExecutionList(
         items=[ExecutionRead.model_validate(execution) for execution in executions],
+        next_cursor=next_cursor,
+    )
+
+
+@router.get(
+    "/{monitor_id}/incidents",
+    response_model=IncidentList,
+    summary="List a monitor's incident history",
+)
+async def list_monitor_incidents(
+    monitor_id: uuid.UUID,
+    response: Response,
+    auth: CurrentAuth,
+    db: DbSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    cursor: str | None = None,
+) -> IncidentList:
+    incidents, next_cursor = await list_incidents(
+        db,
+        user_id=auth.user.id,
+        monitor_id=monitor_id,
+        cursor=cursor,
+        limit=limit,
+    )
+    _no_store(response)
+    return IncidentList(
+        items=[IncidentRead.model_validate(incident) for incident in incidents],
         next_cursor=next_cursor,
     )
 

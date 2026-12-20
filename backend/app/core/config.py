@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     register_ip_rate_limit: int = Field(default=10, ge=1, le=1_000)
     trusted_proxy_cidrs: str = ""
 
+    alert_cooldown_seconds: int = Field(default=300, ge=0, le=86_400)
+    worker_poll_interval_seconds: float = Field(default=5.0, ge=1.0, le=60.0)
+    worker_batch_size: int = Field(default=500, ge=1, le=500)
+
     @field_validator("app_secret_key")
     @classmethod
     def validate_secret_key(cls, value: SecretStr) -> SecretStr:

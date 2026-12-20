@@ -160,8 +160,8 @@ def clean_database(
     def truncate() -> None:
         with database() as connection:
             connection.execute(
-                "TRUNCATE TABLE executions, monitors, rate_limit_events, sessions, users "
-                "RESTART IDENTITY CASCADE"
+                "TRUNCATE TABLE incidents, executions, monitors, rate_limit_events, "
+                "sessions, users RESTART IDENTITY CASCADE"
             )
 
     truncate()

@@ -3,16 +3,17 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.security import generate_heartbeat_token, hash_heartbeat_token
-from app.db.models import Monitor, MonitorStatus
+from app.db.models import IncidentResolution, Monitor, MonitorStatus
 from app.repositories.monitors import MonitorRepository
 from app.schemas.monitor import MonitorCreate, MonitorUpdate
 from app.services.cursor import decode_time_id_cursor
+from app.services.incidents import resolve_open_incident
 
 logger = logging.getLogger("app.monitors")
 
@@ -137,9 +138,16 @@ async def pause_monitor(
             message="Monitor is already paused.",
         )
 
-    now = func.now()
-    # M4/M5 add closing any open incident as paused and cancelling unsent notifications
-    # in this same transaction.
+    now = await db.scalar(select(func.now()))
+    if now is None:
+        raise RuntimeError("Database did not return a timestamp")
+    await resolve_open_incident(
+        db,
+        monitor,
+        resolution=IncidentResolution.paused,
+        now=now,
+    )
+    # M5 adds cancelling unsent notifications in this same transaction.
     updated = await repository.update_fields(
         monitor_id,
         {

@@ -5,7 +5,7 @@ from datetime import timedelta
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Execution, ExecutionStatus
+from app.db.models import Execution, ExecutionStatus, Incident, IncidentKind
 from app.schemas.monitor import MonitorStats
 
 _TERMINAL_STATUSES = (
@@ -19,14 +19,13 @@ async def load_monitor_stats(
     db: AsyncSession,
     monitor_ids: Iterable[uuid.UUID],
 ) -> dict[uuid.UUID, MonitorStats]:
-    """Compute seven-day run statistics for monitors in grouped queries."""
+    """Compute seven-day run and missed-incident statistics for monitors."""
 
     unique_ids = list(dict.fromkeys(monitor_ids))
-    stats = {monitor_id: MonitorStats() for monitor_id in unique_ids}
     if not unique_ids:
-        return stats
+        return {}
 
-    statement = (
+    execution_statement = (
         select(
             Execution.monitor_id,
             func.count().filter(Execution.status == ExecutionStatus.succeeded.value),
@@ -40,15 +39,33 @@ async def load_monitor_stats(
         )
         .group_by(Execution.monitor_id)
     )
-    rows = (await db.execute(statement)).all()
-    for monitor_id, succeeded, failed, abandoned in rows:
+    execution_rows = (await db.execute(execution_statement)).all()
+    execution_counts = {
+        monitor_id: (succeeded, failed, abandoned)
+        for monitor_id, succeeded, failed, abandoned in execution_rows
+    }
+
+    incident_statement = (
+        select(Incident.monitor_id, func.count())
+        .where(
+            Incident.monitor_id.in_(unique_ids),
+            Incident.kind == IncidentKind.missed.value,
+            Incident.opened_at >= func.now() - timedelta(days=7),
+        )
+        .group_by(Incident.monitor_id)
+    )
+    incident_rows = (await db.execute(incident_statement)).all()
+    missed_counts = {monitor_id: count for monitor_id, count in incident_rows}
+
+    stats: dict[uuid.UUID, MonitorStats] = {}
+    for monitor_id in unique_ids:
+        succeeded, failed, abandoned = execution_counts.get(monitor_id, (0, 0, 0))
         total = succeeded + failed + abandoned
-        success_rate = round(succeeded / total, 4) if total else None
         stats[monitor_id] = MonitorStats(
-            success_rate_7d=success_rate,
+            success_rate_7d=round(succeeded / total, 4) if total else None,
             succeeded_7d=succeeded,
             failed_7d=failed,
             abandoned_7d=abandoned,
-            missed_incidents_7d=0,
+            missed_incidents_7d=missed_counts.get(monitor_id, 0),
         )
     return stats

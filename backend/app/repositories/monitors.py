@@ -106,6 +106,12 @@ class MonitorRepository:
         )
         return (await self.session.scalars(statement)).one_or_none()
 
+    async def lock_by_id(self, monitor_id: uuid.UUID) -> Monitor | None:
+        """Lock a monitor for worker processing without tenant scoping."""
+
+        statement = select(Monitor).where(Monitor.id == monitor_id).with_for_update()
+        return await self.session.scalar(statement)
+
     async def delete(self, monitor_id: uuid.UUID) -> bool:
         statement = (
             delete(Monitor)

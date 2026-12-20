@@ -1,7 +1,7 @@
 import logging
 import re
 import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 from ipaddress import ip_address, ip_network
 from typing import Final
 
@@ -10,7 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.core.security import hash_heartbeat_token
-from app.db.models import ExecutionStatus, MonitorStatus
+from app.db.models import (
+    ExecutionStatus,
+    IncidentKind,
+    IncidentResolution,
+    MonitorStatus,
+)
 from app.repositories.executions import ExecutionRepository
 from app.repositories.heartbeats import lock_monitor_by_token_hash
 from app.repositories.monitors import MonitorRepository
@@ -19,12 +24,12 @@ from app.schemas.heartbeat import (
     HeartbeatResult,
     HeartbeatSignal,
 )
+from app.services.incidents import ensure_open_incident, resolve_open_incident
+from app.services.time import elapsed_ms
 
 logger = logging.getLogger("app.heartbeats")
 
 _HEARTBEAT_TOKEN_PATTERN: Final = re.compile(r"^cp_hb_[A-Za-z0-9_-]{43}$")
-_MAX_DURATION_MS = 604_800_000
-_MAX_INT32 = 2_147_483_647
 
 
 def _invalid_token_error() -> AppError:
@@ -70,12 +75,6 @@ def source_is_allowed(allowed_cidrs: list[str], client_ip: str) -> bool:
     return False
 
 
-def _elapsed_ms(started_at: datetime, completed_at: datetime) -> int:
-    delta = completed_at - started_at
-    elapsed = delta.days * 86_400_000 + delta.seconds * 1_000 + delta.microseconds // 1_000
-    return min(max(elapsed, 0), _MAX_INT32)
-
-
 def _signal_for_log(signal: HeartbeatSignal) -> str:
     return signal.value
 
@@ -89,6 +88,7 @@ async def record_heartbeat(
     duration_ms: int | None,
     message: str | None,
     client_ip: str,
+    cooldown_seconds: int = 300,
 ) -> HeartbeatResponse:
     if not _HEARTBEAT_TOKEN_PATTERN.fullmatch(token):
         raise _invalid_token_error()
@@ -172,7 +172,7 @@ async def record_heartbeat(
             await db.rollback()
             raise _execution_closed_error()
         completed_duration = (
-            duration_ms if duration_ms is not None else _elapsed_ms(existing.started_at, now)
+            duration_ms if duration_ms is not None else elapsed_ms(existing.started_at, now)
         )
         await executions.update_fields(
             effective_execution_id,
@@ -210,6 +210,12 @@ async def record_heartbeat(
         # deadlines, incidents, or notifications.
         await monitor_repository.update_fields(monitor.id, monitor_values)
     elif signal is HeartbeatSignal.success:
+        closed_incident = await resolve_open_incident(
+            db,
+            monitor,
+            resolution=IncidentResolution.recovered,
+            now=now,
+        )
         if monitor.status != MonitorStatus.healthy.value:
             monitor_values["status"] = MonitorStatus.healthy.value
             monitor_values["status_changed_at"] = now
@@ -217,7 +223,25 @@ async def record_heartbeat(
             seconds=monitor.interval_seconds + monitor.grace_seconds
         )
         await monitor_repository.update_fields(monitor.id, monitor_values)
+        if closed_incident is not None:
+            logger.info(
+                "incident recovered",
+                extra={
+                    "monitor_id": str(monitor.id),
+                    "kind": closed_incident.kind,
+                    "recovery_required": closed_incident.recovery_required,
+                },
+            )
     else:
+        opened_incident = await ensure_open_incident(
+            db,
+            monitor,
+            kind=IncidentKind.failure,
+            now=now,
+            cooldown_seconds=cooldown_seconds,
+        )
+        if opened_incident.alert_enqueued:
+            monitor_values["last_alert_enqueued_at"] = now
         if monitor.status != MonitorStatus.failed.value:
             monitor_values["status"] = MonitorStatus.failed.value
             monitor_values["status_changed_at"] = now
@@ -225,6 +249,15 @@ async def record_heartbeat(
             seconds=monitor.interval_seconds + monitor.grace_seconds
         )
         await monitor_repository.update_fields(monitor.id, monitor_values)
+        if opened_incident.created:
+            logger.info(
+                "incident opened",
+                extra={
+                    "monitor_id": str(monitor.id),
+                    "kind": opened_incident.kind,
+                    "alert_enqueued": opened_incident.alert_enqueued,
+                },
+            )
 
     await db.commit()
     logger.info(

@@ -6,6 +6,9 @@ x-app-env: &app-env
   APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8000}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-cronpulse}:${POSTGRES_PASSWORD:-cronpulse_dev_password}@db:5432/${POSTGRES_DB:-cronpulse}"
+  ALERT_COOLDOWN_SECONDS: ${ALERT_COOLDOWN_SECONDS:-300}
+  WORKER_POLL_INTERVAL_SECONDS: ${WORKER_POLL_INTERVAL_SECONDS:-5}
+  WORKER_BATCH_SIZE: ${WORKER_BATCH_SIZE:-500}
 
 services:
   db:
@@ -63,6 +66,19 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    stop_grace_period: 30s
+
+  worker:
+    build:
+      context: ./backend
+    command: ["python", "-m", "app.worker"]
+    environment: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
     stop_grace_period: 30s
 
 volumes:
