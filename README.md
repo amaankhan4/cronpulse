@@ -4,13 +4,15 @@ CronPulse is a background-job reliability monitor. Customers send heartbeats fro
 running on their own infrastructure; CronPulse detects missed deadlines, records history,
 and sends email alerts. **CronPulse never executes or schedules customer workloads.**
 
-> **Status: M2 monitors and secrets — delivered for review.** Monitors support CRUD,
-> pause/resume, heartbeat rotation, and one-time heartbeat URLs. Heartbeat ingestion, the
-> worker, email delivery, and the dashboard are not implemented yet. See
-> [`docs/phase-1-plan.md`](docs/phase-1-plan.md) and
+> **Status: M4 worker detection and incidents — delivered for review.** Monitors,
+> idempotent heartbeats, execution history, source-CIDR allowlists, and the PostgreSQL-backed
+> worker with incident detection are implemented. Email delivery (M5) and the dashboard (M6)
+> are not implemented yet. See [`docs/phase-1-plan.md`](docs/phase-1-plan.md) and
 > [`docs/milestones/m0-foundation.md`](docs/milestones/m0-foundation.md),
 > [`docs/milestones/m1-auth.md`](docs/milestones/m1-auth.md),
-> [`docs/milestones/m2-monitors.md`](docs/milestones/m2-monitors.md).
+> [`docs/milestones/m2-monitors.md`](docs/milestones/m2-monitors.md),
+> [`docs/milestones/m3-heartbeats.md`](docs/milestones/m3-heartbeats.md),
+> [`docs/milestones/m4-worker-incidents.md`](docs/milestones/m4-worker-incidents.md).
 
 ## Planned MVP
 
@@ -46,8 +48,9 @@ Copy-Item .env.example .env
 docker compose up -d --build
 ```
 
-This starts PostgreSQL, runs Alembic migrations in a one-shot service, and starts the API.
-The development `.env` values are intentionally not production secrets.
+This starts PostgreSQL, runs Alembic migrations in a one-shot service, and starts both the
+API and the detection worker. The development `.env` values are intentionally not production
+secrets.
 
 Check the service:
 
@@ -89,9 +92,27 @@ Unsafe authenticated routes require both the signed CSRF cookie and a matching
 when present. Production cookies use the `__Host-` prefix and `Secure`.
 
 Monitors store only a SHA-256 hash of the heartbeat token; the full URL is shown once at
-create/rotate with `Cache-Control: no-store` and is never returned by list or detail
-routes. The heartbeat action endpoints (`/start`, `/success`, `/fail`) arrive in M3, so the
-URL is not yet callable right after M2.
+create/rotate with `Cache-Control: no-store` and is never returned by list or detail routes.
+Send signals to the returned `heartbeat_url`:
+
+```powershell
+# Optional JSON body: execution_id for start; execution_id/duration_ms for success;
+# execution_id/duration_ms/message for fail.
+Invoke-RestMethod -Uri "$($monitor.heartbeat_url)/success" -Method Post `
+  -ContentType 'application/json' -Body '{"duration_ms":1234}'
+
+# Execution history and incident history (both cursor-paginated)
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/monitors/$($monitor.id)/executions" `
+  -WebSession $session
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/monitors/$($monitor.id)/incidents" `
+  -WebSession $session
+```
+
+`start` records a running execution without extending the deadline. `success` resets the
+deadline and recovers an open incident; `fail` marks the monitor failed and opens a failure
+incident. The worker marks overdue monitors `late` after interval + grace, abandons running
+executions, and opens one missed incident per outage. Alert/recovery decisions and cooldown
+timestamps are recorded on incidents; actual email delivery and retries arrive in M5.
 
 Stop the stack:
 
@@ -145,8 +166,12 @@ uv run alembic revision --autogenerate -m "describe change"
 uv run alembic current
 uv run alembic check
 
-# Stream API logs
+# Run the detection worker on the host (requires PostgreSQL and migrations)
+uv run python -m app.worker
+
+# Stream API or worker logs
 docker compose logs -f api
+docker compose logs -f worker
 ```
 
 ## Configuration
@@ -169,6 +194,9 @@ All runtime configuration comes from environment variables. See `.env.example`.
 | `LOGIN_IP_RATE_LIMIT` | Failed login attempts per client IP/window (default 20) |
 | `REGISTER_IP_RATE_LIMIT` | Registration attempts per client IP/window (default 10) |
 | `TRUSTED_PROXY_CIDRS` | Comma-separated proxy CIDRs allowed to supply `X-Forwarded-For` |
+| `ALERT_COOLDOWN_SECONDS` | Suppress a new alert if one was enqueued within this window (default 300; `0` disables) |
+| `WORKER_POLL_INTERVAL_SECONDS` | Due-deadline poll interval (default 5; allowed 1–60) |
+| `WORKER_BATCH_SIZE` | Maximum due monitors claimed per sweep (default 500; max 500) |
 | `POSTGRES_*` | Local Compose database credentials |
 | `DB_*` | Pool/timeout settings with safe defaults |
 
@@ -179,20 +207,20 @@ credentials or defaults into production.
 ## Architecture
 
 ```text
-Browser SPA (later) ──HTTPS──► Caddy (TLS/static/proxy)
+Browser SPA (M6) ──HTTPS──► Caddy (TLS/static/proxy, M7)
                                   │ /api/*
                                   ▼
 Customer job ──heartbeat──► FastAPI API ─────────► PostgreSQL
                                                     ▲ (state/scheduler/outbox)
                                                     │
-                                           Worker process (M4)
+                                           Worker process (detection + outbox)
 ```
 
-Current M2 foundation:
+Current capabilities:
 
 - FastAPI app factory with explicit settings injection for tests
 - PostgreSQL async engine with pool, connect, statement, lock, and idle-transaction timeouts
-- Alembic baseline + auth + monitors migrations; readiness verifies the schema is at the
+- Alembic migrations through `0005_incidents`; readiness verifies the schema is at the
   migration head
 - Signup/login/logout/current-user API with Argon2id password hashes
 - Opaque 256-bit session cookies; only SHA-256 token hashes stored
@@ -202,9 +230,15 @@ Current M2 foundation:
 - Monitor CRUD/lifecycle with a tenant-scoped repository, row locks, validation, and cursor
   pagination
 - One-time heartbeat URLs with SHA-256 at-rest hashes and immediate rotation
+- Idempotent `start`/`success`/`fail` ingestion with monitor-row locking, strict validation,
+  duration/failure-message handling, and optional normalized IPv4/IPv6 source-CIDR allowlists
+- Cursor-paginated execution and incident history plus grouped seven-day stats
+- Separate polling worker with `FOR UPDATE SKIP LOCKED` due sweeps, graceful shutdown,
+  running-execution abandonment, one open incident per monitor (DB partial unique index),
+  cooldown-aware alert decisions, recovery/pause resolution, and missed-incident stats
 - 64 KiB body cap, security headers, strict error envelope, and no-store responses
 - Structured JSON logs with request IDs, route templates, and email/hash/token redaction
-- Non-root backend image, Compose dev stack, and CI workflow
+- Non-root backend image, Compose dev stack (`db`, `migrate`, `api`, `worker`), and CI workflow
 
 ## Repository layout
 
@@ -215,7 +249,8 @@ backend/
   app/db/           SQLAlchemy engine/session/Base and models
   app/repositories/ tenant-scoped persistence
   app/schemas/      request/response models
-  app/services/     auth, rate-limit, monitor, and cursor logic
+  app/services/     auth, rate-limit, monitor, heartbeat, incident, stats, cursor logic
+  app/worker/       polling runner and due-deadline detector
   migrations/       Alembic
   tests/            real-PostgreSQL integration and unit tests
 deploy/postgres/    local test-database bootstrap
@@ -244,19 +279,20 @@ docker-compose.yml  local development stack
 Known current limitations:
 
 - No email verification, password reset, or MFA (per the approved plan).
-- Heartbeat ingestion endpoints and execution/incident history arrive in M3; M2 heartbeat
-  URLs are not callable yet, and monitor `stats` fields are truthful empty values until the
-  M3 grouped query is added.
+- Email alerts and recovery mail are not delivered yet: incident alert/recovery decisions
+  are persisted, and the SMTP/console outbox arrives in M5.
+- The React dashboard arrives in M6; only the API is available in this milestone.
 - No per-user monitor cap yet; the proposed default of 100 still needs confirmation.
 - No Caddy/production Compose yet; TLS and edge limits arrive in M7.
-- Expired sessions, untouched rate-limit rows, and monitor history retention are not yet
-  swept by the worker; indexes and opportunistic cleanup are in place.
+- Heartbeat rate limiting and Prometheus metrics arrive in M7.
+- Expired sessions, untouched rate-limit rows, and execution/notification retention are not
+  yet swept by the worker; indexes and opportunistic cleanup are in place.
 - Login throttling can temporarily block an account under a deliberate attack; this is the
   accepted trade-off for brute-force resistance.
 
 ## Roadmap
 
-M0 foundation → M1 auth and tenancy (delivered) → **M2 monitors and secrets (delivered)** →
-M3 heartbeats and history (+ optional source-CIDR allowlist) → M4 worker/detection/incidents
-→ M5 email outbox → M6 dashboard → M7 hardening and deployment docs → Phase 5 measured k6
+M0 foundation → M1 auth and tenancy → M2 monitors and secrets → M3 heartbeats and history
+(+ optional source-CIDR allowlist) → **M4 worker, detection, and incidents (delivered)** →
+M5 email outbox → M6 dashboard → M7 hardening and deployment docs → Phase 5 measured k6
 load tests. Each milestone stops for review.
