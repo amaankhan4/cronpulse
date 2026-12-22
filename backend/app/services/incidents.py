@@ -23,6 +23,7 @@ class OpenIncidentResult:
 class ClosedIncidentResult:
     incident_id: int
     kind: str
+    opened_at: datetime
     recovery_required: bool
 
 
@@ -115,6 +116,7 @@ async def resolve_open_incident(
     return ClosedIncidentResult(
         incident_id=updated.id,
         kind=existing.kind,
+        opened_at=existing.opened_at,
         recovery_required=recovery_required,
     )
 

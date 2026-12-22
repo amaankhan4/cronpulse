@@ -14,6 +14,7 @@ from app.repositories.monitors import MonitorRepository
 from app.schemas.monitor import MonitorCreate, MonitorUpdate
 from app.services.cursor import decode_time_id_cursor
 from app.services.incidents import resolve_open_incident
+from app.services.notifications import cancel_pending_notifications
 
 logger = logging.getLogger("app.monitors")
 
@@ -147,7 +148,7 @@ async def pause_monitor(
         resolution=IncidentResolution.paused,
         now=now,
     )
-    # M5 adds cancelling unsent notifications in this same transaction.
+    await cancel_pending_notifications(db, monitor, now=now)
     updated = await repository.update_fields(
         monitor_id,
         {

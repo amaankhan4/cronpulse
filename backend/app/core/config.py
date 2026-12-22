@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+from email_validator import EmailNotValidError, validate_email
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -57,6 +58,32 @@ class Settings(BaseSettings):
     worker_poll_interval_seconds: float = Field(default=5.0, ge=1.0, le=60.0)
     worker_batch_size: int = Field(default=500, ge=1, le=500)
 
+    email_backend: Literal["console", "smtp"] = "console"
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65_535)
+    smtp_security: Literal["starttls", "ssl", "none"] = "starttls"
+    smtp_username: str = ""
+    smtp_password: SecretStr | None = None
+    smtp_from_email: str = ""
+    smtp_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    notification_max_attempts: int = Field(default=5, ge=1, le=10)
+    notification_stale_lock_seconds: int = Field(default=300, ge=30, le=86_400)
+    notification_retention_days: int = Field(default=30, ge=1, le=365)
+    outbox_poll_interval_seconds: float = Field(default=5.0, ge=1.0, le=60.0)
+    outbox_batch_size: int = Field(default=20, ge=1, le=100)
+
+    @field_validator("app_name")
+    @classmethod
+    def validate_app_name(cls, value: str) -> str:
+        name = value.strip()
+        if not name:
+            raise ValueError("APP_NAME cannot be empty")
+        if len(name) > 100:
+            raise ValueError("APP_NAME must be at most 100 characters")
+        if any(ord(char) < 32 or ord(char) == 127 for char in name):
+            raise ValueError("APP_NAME cannot contain control characters")
+        return name
+
     @field_validator("app_secret_key")
     @classmethod
     def validate_secret_key(cls, value: SecretStr) -> SecretStr:
@@ -90,14 +117,60 @@ class Settings(BaseSettings):
                     raise ValueError(f"Invalid TRUSTED_PROXY_CIDRS entry: {item.strip()}") from exc
         return value
 
+    @field_validator("smtp_host")
+    @classmethod
+    def validate_smtp_host(cls, value: str) -> str:
+        host = value.strip()
+        if len(host) > 255:
+            raise ValueError("SMTP_HOST must be at most 255 characters")
+        if any(char in host for char in ("\r", "\n", "\x00", "\t", " ")):
+            raise ValueError("SMTP_HOST must be a single hostname without control characters")
+        return host
+
+    @field_validator("smtp_username")
+    @classmethod
+    def validate_smtp_username(cls, value: str) -> str:
+        username = value.strip()
+        if len(username) > 320:
+            raise ValueError("SMTP_USERNAME must be at most 320 characters")
+        if any(char in username for char in ("\r", "\n", "\x00")):
+            raise ValueError("SMTP_USERNAME cannot contain control characters")
+        return username
+
+    @field_validator("smtp_from_email")
+    @classmethod
+    def validate_smtp_from_email(cls, value: str) -> str:
+        candidate = value.strip()
+        if not candidate:
+            return ""
+        if any(char in candidate for char in ("\r", "\n", "\x00")):
+            raise ValueError("SMTP_FROM_EMAIL cannot contain control characters")
+        try:
+            validated = validate_email(candidate, check_deliverability=False)
+        except EmailNotValidError as exc:
+            raise ValueError("SMTP_FROM_EMAIL must be a valid email address") from exc
+        return validated.normalized
+
     @model_validator(mode="after")
     def validate_production_security(self) -> Settings:
+        password = self.smtp_password_value
+        if self.email_backend == "smtp":
+            if not self.smtp_host:
+                raise ValueError("SMTP_HOST is required when EMAIL_BACKEND is smtp")
+            if not self.smtp_from_email:
+                raise ValueError("SMTP_FROM_EMAIL is required when EMAIL_BACKEND is smtp")
+            if bool(self.smtp_username) != bool(password):
+                raise ValueError("SMTP_USERNAME and SMTP_PASSWORD must be set together")
         if self.app_env != "production":
             return self
         if not self.app_base_url.startswith("https://"):
             raise ValueError("APP_BASE_URL must use https:// in production")
         if self.session_cookie_secure is False:
             raise ValueError("SESSION_COOKIE_SECURE cannot be disabled in production")
+        if self.email_backend != "smtp":
+            raise ValueError("EMAIL_BACKEND must be smtp in production")
+        if self.smtp_security == "none":
+            raise ValueError("SMTP_SECURITY must use TLS in production")
         return self
 
     @property
@@ -135,6 +208,21 @@ class Settings(BaseSettings):
             ip_network(item.strip(), strict=False)
             for item in self.trusted_proxy_cidrs.split(",")
             if item.strip()
+        )
+
+    @property
+    def smtp_password_value(self) -> str:
+        if self.smtp_password is None:
+            return ""
+        return self.smtp_password.get_secret_value()
+
+    @property
+    def smtp_configured(self) -> bool:
+        return (
+            self.email_backend == "smtp"
+            and bool(self.smtp_host)
+            and bool(self.smtp_from_email)
+            and (not self.smtp_username or bool(self.smtp_password_value))
         )
 
 

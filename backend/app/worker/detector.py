@@ -14,6 +14,7 @@ from app.db.models import (
 )
 from app.repositories.executions import ExecutionRepository
 from app.services.incidents import ensure_open_incident
+from app.services.notifications import enqueue_incident_alert
 from app.services.time import elapsed_ms
 
 logger = logging.getLogger("app.worker.detector")
@@ -102,15 +103,26 @@ async def sweep_due_monitors(
         )
         if opened_incident.created:
             incidents_opened += 1
+        alert_queued = False
         if opened_incident.alert_enqueued:
-            alerts_enqueued += 1
+            alert_queued = await enqueue_incident_alert(
+                db,
+                monitor,
+                incident_id=opened_incident.incident_id,
+                kind=IncidentKind.missed,
+                opened_at=sweep_now,
+                failure_message=None,
+                max_attempts=settings.notification_max_attempts,
+            )
+            if alert_queued:
+                alerts_enqueued += 1
 
         monitor_values: dict[str, object] = {
             "status": MonitorStatus.late.value,
             "status_changed_at": sweep_now,
             "updated_at": sweep_now,
         }
-        if opened_incident.alert_enqueued:
+        if alert_queued:
             monitor_values["last_alert_enqueued_at"] = sweep_now
         await db.execute(update(Monitor).where(Monitor.id == monitor.id).values(**monitor_values))
         marked_late += 1

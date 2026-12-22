@@ -25,6 +25,10 @@ from app.schemas.heartbeat import (
     HeartbeatSignal,
 )
 from app.services.incidents import ensure_open_incident, resolve_open_incident
+from app.services.notifications import (
+    enqueue_incident_alert,
+    enqueue_recovery_notification,
+)
 from app.services.time import elapsed_ms
 
 logger = logging.getLogger("app.heartbeats")
@@ -89,6 +93,7 @@ async def record_heartbeat(
     message: str | None,
     client_ip: str,
     cooldown_seconds: int = 300,
+    notification_max_attempts: int = 5,
 ) -> HeartbeatResponse:
     if not _HEARTBEAT_TOKEN_PATTERN.fullmatch(token):
         raise _invalid_token_error()
@@ -222,6 +227,16 @@ async def record_heartbeat(
         monitor_values["next_due_at"] = now + timedelta(
             seconds=monitor.interval_seconds + monitor.grace_seconds
         )
+        if closed_incident is not None and closed_incident.recovery_required:
+            await enqueue_recovery_notification(
+                db,
+                monitor,
+                incident_id=closed_incident.incident_id,
+                incident_kind=closed_incident.kind,
+                opened_at=closed_incident.opened_at,
+                resolved_at=now,
+                max_attempts=notification_max_attempts,
+            )
         await monitor_repository.update_fields(monitor.id, monitor_values)
         if closed_incident is not None:
             logger.info(
@@ -241,7 +256,17 @@ async def record_heartbeat(
             cooldown_seconds=cooldown_seconds,
         )
         if opened_incident.alert_enqueued:
-            monitor_values["last_alert_enqueued_at"] = now
+            enqueued = await enqueue_incident_alert(
+                db,
+                monitor,
+                incident_id=opened_incident.incident_id,
+                kind=IncidentKind.failure,
+                opened_at=now,
+                failure_message=message,
+                max_attempts=notification_max_attempts,
+            )
+            if enqueued:
+                monitor_values["last_alert_enqueued_at"] = now
         if monitor.status != MonitorStatus.failed.value:
             monitor_values["status"] = MonitorStatus.failed.value
             monitor_values["status_changed_at"] = now

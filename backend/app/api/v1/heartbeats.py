@@ -47,6 +47,7 @@ async def heartbeat_start(
         message=None,
         client_ip=client_ip,
         cooldown_seconds=settings.alert_cooldown_seconds,
+        notification_max_attempts=settings.notification_max_attempts,
     )
     _no_store(response)
     return result
@@ -74,6 +75,7 @@ async def heartbeat_success(
         message=None,
         client_ip=client_ip,
         cooldown_seconds=settings.alert_cooldown_seconds,
+        notification_max_attempts=settings.notification_max_attempts,
     )
     _no_store(response)
     return result
@@ -101,6 +103,7 @@ async def heartbeat_fail(
         message=payload.message if payload is not None else None,
         client_ip=client_ip,
         cooldown_seconds=settings.alert_cooldown_seconds,
+        notification_max_attempts=settings.notification_max_attempts,
     )
     _no_store(response)
     return result
