@@ -4,15 +4,17 @@ CronPulse is a background-job reliability monitor. Customers send heartbeats fro
 running on their own infrastructure; CronPulse detects missed deadlines, records history,
 and sends email alerts. **CronPulse never executes or schedules customer workloads.**
 
-> **Status: M4 worker detection and incidents — delivered for review.** Monitors,
-> idempotent heartbeats, execution history, source-CIDR allowlists, and the PostgreSQL-backed
-> worker with incident detection are implemented. Email delivery (M5) and the dashboard (M6)
-> are not implemented yet. See [`docs/phase-1-plan.md`](docs/phase-1-plan.md) and
-> [`docs/milestones/m0-foundation.md`](docs/milestones/m0-foundation.md),
+> **Status: M5 email notifications and outbox — delivered for review.** Monitors,
+> idempotent heartbeats, execution/incident history, source-CIDR allowlists, the
+> PostgreSQL-backed detection worker, and transactional email alerts/recovery with SMTP or
+> console delivery, retries, stale-lock recovery, and notification settings are implemented.
+> The dashboard (M6) is not implemented yet. See [`docs/phase-1-plan.md`](docs/phase-1-plan.md)
+> and [`docs/milestones/m0-foundation.md`](docs/milestones/m0-foundation.md),
 > [`docs/milestones/m1-auth.md`](docs/milestones/m1-auth.md),
 > [`docs/milestones/m2-monitors.md`](docs/milestones/m2-monitors.md),
 > [`docs/milestones/m3-heartbeats.md`](docs/milestones/m3-heartbeats.md),
-> [`docs/milestones/m4-worker-incidents.md`](docs/milestones/m4-worker-incidents.md).
+> [`docs/milestones/m4-worker-incidents.md`](docs/milestones/m4-worker-incidents.md),
+> [`docs/milestones/m5-notifications.md`](docs/milestones/m5-notifications.md).
 
 ## Planned MVP
 
@@ -111,8 +113,22 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/monitors/$($monitor.id)/inc
 `start` records a running execution without extending the deadline. `success` resets the
 deadline and recovers an open incident; `fail` marks the monitor failed and opens a failure
 incident. The worker marks overdue monitors `late` after interval + grace, abandons running
-executions, and opens one missed incident per outage. Alert/recovery decisions and cooldown
-timestamps are recorded on incidents; actual email delivery and retries arrive in M5.
+executions, and opens one missed incident per outage. Eligible failure, missed, and recovery
+emails are written to the transactional outbox in the same transaction and delivered by the
+worker. The development default `EMAIL_BACKEND=console` prints rendered emails in
+`docker compose logs worker`; production requires SMTP over TLS and refuses to start with the
+console backend.
+
+Inspect or update alert settings (bulk or per monitor):
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/v1/settings/notifications `
+  -WebSession $session
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/v1/settings/notifications `
+  -Method Patch -ContentType 'application/json' `
+  -Body '{"alerts_enabled":false}' `
+  -WebSession $session -Headers @{ 'X-CSRF-Token' = $csrf }
+```
 
 Stop the stack:
 
@@ -197,12 +213,23 @@ All runtime configuration comes from environment variables. See `.env.example`.
 | `ALERT_COOLDOWN_SECONDS` | Suppress a new alert if one was enqueued within this window (default 300; `0` disables) |
 | `WORKER_POLL_INTERVAL_SECONDS` | Due-deadline poll interval (default 5; allowed 1–60) |
 | `WORKER_BATCH_SIZE` | Maximum due monitors claimed per sweep (default 500; max 500) |
+| `EMAIL_BACKEND` | `console` (development default) or `smtp` (required in production) |
+| `SMTP_HOST` / `SMTP_PORT` | SMTP server (port default 587) |
+| `SMTP_SECURITY` | `starttls` (default), `ssl`, or `none`; production rejects `none` |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | Optional SMTP auth; must be set together |
+| `SMTP_FROM_EMAIL` | Validated sender address; required for SMTP and production |
+| `SMTP_TIMEOUT_SECONDS` | Bounded SMTP connect/read timeout (default 10; 1–60) |
+| `NOTIFICATION_MAX_ATTEMPTS` | Total delivery attempts before `failed` (default 5; 1–10) |
+| `NOTIFICATION_STALE_LOCK_SECONDS` | Reclaim stale `sending` locks after this timeout (default 300) |
+| `NOTIFICATION_RETENTION_DAYS` | Prune terminal notification rows after this age (default 30) |
+| `OUTBOX_POLL_INTERVAL_SECONDS` / `OUTBOX_BATCH_SIZE` | Outbox polling interval (default 5; 1–60) and claim batch size (default 20; max 100) |
 | `POSTGRES_*` | Local Compose database credentials |
 | `DB_*` | Pool/timeout settings with safe defaults |
 
 Production startup is fail-fast: missing/short secrets, an insecure cookie override, a
-non-psycopg database URL, or a non-HTTPS base URL are rejected. Do not copy development
-credentials or defaults into production.
+non-psycopg database URL, a non-HTTPS base URL, the console email backend, unencrypted SMTP,
+or missing SMTP host/from address are rejected. Do not copy development credentials or
+defaults into production.
 
 ## Architecture
 
@@ -220,7 +247,7 @@ Current capabilities:
 
 - FastAPI app factory with explicit settings injection for tests
 - PostgreSQL async engine with pool, connect, statement, lock, and idle-transaction timeouts
-- Alembic migrations through `0005_incidents`; readiness verifies the schema is at the
+- Alembic migrations through `0006_notifications`; readiness verifies the schema is at the
   migration head
 - Signup/login/logout/current-user API with Argon2id password hashes
 - Opaque 256-bit session cookies; only SHA-256 token hashes stored
@@ -236,6 +263,11 @@ Current capabilities:
 - Separate polling worker with `FOR UPDATE SKIP LOCKED` due sweeps, graceful shutdown,
   running-execution abandonment, one open incident per monitor (DB partial unique index),
   cooldown-aware alert decisions, recovery/pause resolution, and missed-incident stats
+- Transactional notifications outbox with unique incident alert/recovery dedupe keys,
+  escaped plain-text/HTML templates, sanitized subjects, SMTP plus dev console transports,
+  bounded retries with jitter, permanent/transient error classification, stale `sending` lock
+  recovery, pause cancellation, delete cascade, 30-day terminal-row pruning, and a
+  tenant-scoped notification settings API
 - 64 KiB body cap, security headers, strict error envelope, and no-store responses
 - Structured JSON logs with request IDs, route templates, and email/hash/token redaction
 - Non-root backend image, Compose dev stack (`db`, `migrate`, `api`, `worker`), and CI workflow
@@ -249,8 +281,8 @@ backend/
   app/db/           SQLAlchemy engine/session/Base and models
   app/repositories/ tenant-scoped persistence
   app/schemas/      request/response models
-  app/services/     auth, rate-limit, monitor, heartbeat, incident, stats, cursor logic
-  app/worker/       polling runner and due-deadline detector
+  app/services/     auth, rate-limit, monitor, heartbeat, incident, notification, email, stats, cursor logic
+  app/worker/       polling runner, due-deadline detector, and outbox dispatcher
   migrations/       Alembic
   tests/            real-PostgreSQL integration and unit tests
 deploy/postgres/    local test-database bootstrap
@@ -274,25 +306,32 @@ docker-compose.yml  local development stack
 - `X-Forwarded-For` is ignored unless the direct peer is in `TRUSTED_PROXY_CIDRS`. Keep that
   list limited to the actual reverse proxy.
 - Error responses hide internal exceptions and omit raw validation input.
+- Notification recipients are always the account email; rendered notification content never
+  contains heartbeat URLs/tokens, subjects reject CR/LF, and HTML bodies are escaped.
+- The development console backend prints full email previews (including recipient and body)
+  to the worker's stdout; it is rejected in production, where SMTP over TLS is required.
+  Outbox `last_error` values and JSON logs redact emails and secrets.
 - PostgreSQL port `5432` is published for host-side development. Do not expose it publicly.
 
 Known current limitations:
 
 - No email verification, password reset, or MFA (per the approved plan).
-- Email alerts and recovery mail are not delivered yet: incident alert/recovery decisions
-  are persisted, and the SMTP/console outbox arrives in M5.
 - The React dashboard arrives in M6; only the API is available in this milestone.
 - No per-user monitor cap yet; the proposed default of 100 still needs confirmation.
 - No Caddy/production Compose yet; TLS and edge limits arrive in M7.
 - Heartbeat rate limiting and Prometheus metrics arrive in M7.
-- Expired sessions, untouched rate-limit rows, and execution/notification retention are not
-  yet swept by the worker; indexes and opportunistic cleanup are in place.
+- The worker prunes terminal notification rows after 30 days; expired sessions, untouched
+  rate-limit rows, and 30-day execution retention cleanup are not yet swept and remain M7
+  work.
+- SMTP delivery is at-least-once: a crash after SMTP acceptance but before marking a row
+  `sent` can cause a duplicate email after stale-lock recovery (deduplicated incidents and
+  unique dedupe keys prevent duplicate outbox rows, not duplicate SMTP deliveries).
 - Login throttling can temporarily block an account under a deliberate attack; this is the
   accepted trade-off for brute-force resistance.
 
 ## Roadmap
 
 M0 foundation → M1 auth and tenancy → M2 monitors and secrets → M3 heartbeats and history
-(+ optional source-CIDR allowlist) → **M4 worker, detection, and incidents (delivered)** →
-M5 email outbox → M6 dashboard → M7 hardening and deployment docs → Phase 5 measured k6
-load tests. Each milestone stops for review.
+(+ optional source-CIDR allowlist) → M4 worker, detection, and incidents →
+**M5 email notifications and outbox (delivered)** → M6 dashboard → M7 hardening and
+deployment docs → Phase 5 measured k6 load tests. Each milestone stops for review.
