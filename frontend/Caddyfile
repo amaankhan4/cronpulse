@@ -1,0 +1,31 @@
+{
+	admin off
+	auto_https off
+}
+
+# Development Compose edge. Production TLS/HTTPS configuration arrives in M7.
+# Access logging is intentionally disabled so heartbeat tokens in /api/v1/hb/*
+# paths can never appear in proxy logs. The API redacts those paths as well.
+:8080 {
+	encode zstd gzip
+
+	@backend path /api/* /health/* /docs /docs/* /redoc /redoc/* /openapi.json
+	handle @backend {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+
+		header {
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "no-referrer"
+			Permissions-Policy "camera=(), microphone=(), geolocation=()"
+			Content-Security-Policy "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self'"
+			-Server
+		}
+	}
+}

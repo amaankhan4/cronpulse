@@ -22,6 +22,9 @@ x-app-env: &app-env
   NOTIFICATION_RETENTION_DAYS: ${NOTIFICATION_RETENTION_DAYS:-30}
   OUTBOX_POLL_INTERVAL_SECONDS: ${OUTBOX_POLL_INTERVAL_SECONDS:-5}
   OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-20}
+  # The Compose network subnet is pinned below so the API trusts only the bundled
+  # Caddy edge for X-Forwarded-For (source CIDR allowlists and auth throttling).
+  TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-172.29.0.0/24}
 
 services:
   db:
@@ -60,8 +63,6 @@ services:
     build:
       context: ./backend
     environment: *app-env
-    ports:
-      - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
@@ -81,6 +82,31 @@ services:
       start_period: 10s
     stop_grace_period: 30s
 
+  web:
+    build:
+      context: ./frontend
+    ports:
+      - "8000:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:8080/health/live",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+    stop_grace_period: 10s
+
   worker:
     build:
       context: ./backend
@@ -93,6 +119,12 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 30s
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
 
 volumes:
   cronpulse_pgdata:
