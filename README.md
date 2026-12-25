@@ -4,19 +4,21 @@ CronPulse is a background-job reliability monitor. Customers send heartbeats fro
 running on their own infrastructure; CronPulse detects missed deadlines, records history,
 and sends email alerts. **CronPulse never executes or schedules customer workloads.**
 
-> **Status: M5 email notifications and outbox — delivered for review.** Monitors,
-> idempotent heartbeats, execution/incident history, source-CIDR allowlists, the
-> PostgreSQL-backed detection worker, and transactional email alerts/recovery with SMTP or
-> console delivery, retries, stale-lock recovery, and notification settings are implemented.
-> The dashboard (M6) is not implemented yet. See [`docs/phase-1-plan.md`](docs/phase-1-plan.md)
-> and [`docs/milestones/m0-foundation.md`](docs/milestones/m0-foundation.md),
+> **Status: M6 React dashboard — delivered for review.** Monitors, idempotent heartbeats,
+> execution/incident history, source-CIDR allowlists, the PostgreSQL-backed detection worker,
+> transactional email alerts/recovery with SMTP or console delivery, retries, stale-lock
+> recovery, notification settings, and the responsive React dashboard served through Caddy
+> in Compose are implemented. Production hardening and deployment docs (M7) are next. See
+> [`docs/phase-1-plan.md`](docs/phase-1-plan.md) and
+> [`docs/milestones/m0-foundation.md`](docs/milestones/m0-foundation.md),
 > [`docs/milestones/m1-auth.md`](docs/milestones/m1-auth.md),
 > [`docs/milestones/m2-monitors.md`](docs/milestones/m2-monitors.md),
 > [`docs/milestones/m3-heartbeats.md`](docs/milestones/m3-heartbeats.md),
 > [`docs/milestones/m4-worker-incidents.md`](docs/milestones/m4-worker-incidents.md),
-> [`docs/milestones/m5-notifications.md`](docs/milestones/m5-notifications.md).
+> [`docs/milestones/m5-notifications.md`](docs/milestones/m5-notifications.md),
+> [`docs/milestones/m6-dashboard.md`](docs/milestones/m6-dashboard.md).
 
-## Planned MVP
+## MVP scope
 
 - Single-user accounts with secure sessions, CSRF protection, and tenant isolation
 - Monitors with interval + grace, pause/resume, rotate, and delete
@@ -35,7 +37,8 @@ No Redis, Celery, Kafka, or extra infrastructure is planned without a measured r
 - Argon2id (`argon2-cffi`), PostgreSQL 17, Alembic
 - uv + `uv.lock` for reproducible Python dependencies
 - Ruff, pytest, GitHub Actions
-- React + TypeScript + Vite (added in a later milestone), Caddy for production serving
+- React 19 + TypeScript + Vite + React Router 7, Vitest + Testing Library for the dashboard
+- Caddy 2 serving the SPA and proxying the API (bundled development edge in Compose)
 
 ## Quick start
 
@@ -50,11 +53,12 @@ Copy-Item .env.example .env
 docker compose up -d --build
 ```
 
-This starts PostgreSQL, runs Alembic migrations in a one-shot service, and starts both the
-API and the detection worker. The development `.env` values are intentionally not production
-secrets.
+This starts PostgreSQL, runs Alembic migrations in a one-shot service, starts the API and
+detection worker, and builds/serves the dashboard through Caddy on port 8000. The API is not
+published directly; all browser and API traffic goes through the `web` service. The
+development `.env` values are intentionally not production secrets.
 
-Check the service:
+Open <http://localhost:8000> to register and use the dashboard. Check the services:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8000/health/live
@@ -64,7 +68,14 @@ Invoke-RestMethod http://127.0.0.1:8000/health/ready
 Interactive API docs are available in development at <http://127.0.0.1:8000/docs>.
 API docs are disabled in production; configuration tests cover this.
 
-### Try the auth and monitor flow
+The dashboard provides signup/login/logout, an overview with status counts, active
+incidents, monitor cards, and recent executions, monitor creation with the one-time heartbeat
+URL reveal, detail/edit with execution and incident history pagination, pause/resume/rotate/
+delete, and notification settings with per-monitor and bulk alert toggles. Summary data and
+monitor detail poll every 20 seconds while the tab is visible; note that a source-CIDR
+allowlist is defense-in-depth and dynamic IPs or shared NAT/proxies can cause rejections.
+
+### Try the API flow (PowerShell)
 
 Register (the password must be at least 12 characters):
 
@@ -185,9 +196,39 @@ uv run alembic check
 # Run the detection worker on the host (requires PostgreSQL and migrations)
 uv run python -m app.worker
 
-# Stream API or worker logs
+# Stream API, worker, or web edge logs
 docker compose logs -f api
 docker compose logs -f worker
+docker compose logs -f web
+```
+
+## Local frontend development
+
+With the backend running on the host and `db` started (`docker compose up -d db`), stop the
+Compose `api`/`web` services so port 8000 is free. Start the API with the Vite origin as the
+public base URL so login/registration Origin validation and generated heartbeat URLs match
+the dev server:
+
+```powershell
+# From backend/, with PostgreSQL on localhost:5432
+$env:APP_BASE_URL = "http://localhost:5173"
+uv run python -m app
+```
+
+Then, in another terminal from `frontend/`:
+
+```powershell
+npm ci
+npm run dev
+```
+
+Open <http://localhost:5173>; Vite proxies `/api` and `/health` to `http://localhost:8000`.
+Run frontend checks with:
+
+```powershell
+npm run typecheck
+npm test
+npm run build
 ```
 
 ## Configuration
@@ -209,7 +250,7 @@ All runtime configuration comes from environment variables. See `.env.example`.
 | `LOGIN_EMAIL_RATE_LIMIT` | Failed login attempts per email/window (default 5) |
 | `LOGIN_IP_RATE_LIMIT` | Failed login attempts per client IP/window (default 20) |
 | `REGISTER_IP_RATE_LIMIT` | Registration attempts per client IP/window (default 10) |
-| `TRUSTED_PROXY_CIDRS` | Comma-separated proxy CIDRs allowed to supply `X-Forwarded-For` |
+| `TRUSTED_PROXY_CIDRS` | Comma-separated proxy CIDRs allowed to supply `X-Forwarded-For`; Compose defaults to the pinned `172.29.0.0/24` web subnet |
 | `ALERT_COOLDOWN_SECONDS` | Suppress a new alert if one was enqueued within this window (default 300; `0` disables) |
 | `WORKER_POLL_INTERVAL_SECONDS` | Due-deadline poll interval (default 5; allowed 1–60) |
 | `WORKER_BATCH_SIZE` | Maximum due monitors claimed per sweep (default 500; max 500) |
@@ -234,7 +275,7 @@ defaults into production.
 ## Architecture
 
 ```text
-Browser SPA (M6) ──HTTPS──► Caddy (TLS/static/proxy, M7)
+Browser SPA ──HTTP(S)──► Caddy (SPA + /api proxy; dev edge in Compose, TLS in M7)
                                   │ /api/*
                                   ▼
 Customer job ──heartbeat──► FastAPI API ─────────► PostgreSQL
@@ -268,9 +309,17 @@ Current capabilities:
   bounded retries with jitter, permanent/transient error classification, stale `sending` lock
   recovery, pause cancellation, delete cascade, 30-day terminal-row pruning, and a
   tenant-scoped notification settings API
+- Tenant-scoped dashboard summary API (status counts, active incidents, latest 20 executions)
+- React + TypeScript dashboard with auth screens, overview polling, one-time heartbeat URL
+  reveal, monitor create/edit/detail, cursor-paginated history, lifecycle actions, and
+  notification settings; hand-written responsive CSS and no state/UI libraries
+- Caddy `web` service serving the built SPA with fallback for deep links, security headers,
+  no access logging, and reverse proxy for `/api/*`, `/health/*`, `/docs`, and
+  `/openapi.json`; non-root frontend container
 - 64 KiB body cap, security headers, strict error envelope, and no-store responses
 - Structured JSON logs with request IDs, route templates, and email/hash/token redaction
-- Non-root backend image, Compose dev stack (`db`, `migrate`, `api`, `worker`), and CI workflow
+- Non-root backend/frontend images, Compose dev stack (`db`, `migrate`, `api`, `worker`,
+  `web`), and CI workflow with backend, frontend, and image-build jobs
 
 ## Repository layout
 
@@ -281,14 +330,19 @@ backend/
   app/db/           SQLAlchemy engine/session/Base and models
   app/repositories/ tenant-scoped persistence
   app/schemas/      request/response models
-  app/services/     auth, rate-limit, monitor, heartbeat, incident, notification, email, stats, cursor logic
+  app/services/     auth, rate-limit, monitor, heartbeat, incident, notification, dashboard, email, stats logic
   app/worker/       polling runner, due-deadline detector, and outbox dispatcher
   migrations/       Alembic
   tests/            real-PostgreSQL integration and unit tests
+frontend/
+  src/              pages, components, API client, auth context, polling hook, styles
+  src/**/*.test.tsx Vitest + Testing Library tests
+  Dockerfile        node build stage + non-root Caddy runtime
+  Caddyfile         SPA serving, proxy routes, security headers
 deploy/postgres/    local test-database bootstrap
 docs/               plan and milestone records
 .github/workflows/  CI
-docker-compose.yml  local development stack
+docker-compose.yml  local development stack (db, migrate, api, worker, web)
 ```
 
 ## Security notes for local development
@@ -311,14 +365,28 @@ docker-compose.yml  local development stack
 - The development console backend prints full email previews (including recipient and body)
   to the worker's stdout; it is rejected in production, where SMTP over TLS is required.
   Outbox `last_error` values and JSON logs redact emails and secrets.
+- The SPA holds the one-time heartbeat URL only in React state; it is never written to
+  `localStorage`, `sessionStorage`, cookies, or a route URL. Copying it or taking a
+  screenshot is still possible, as with any capability URL.
+- The bundled Caddy edge disables access logging and serves HTTP only in development, so
+  heartbeat tokens cannot be captured in proxy logs; production TLS/HSTS arrives in M7.
+  The Compose network subnet is pinned to `172.29.0.0/24` so the API trusts only that edge
+  for `X-Forwarded-For`; override both if the subnet conflicts locally.
+- React escapes monitor names, descriptions, and failure messages as text; the frontend
+  does not use `dangerouslySetInnerHTML`.
 - PostgreSQL port `5432` is published for host-side development. Do not expose it publicly.
 
 Known current limitations:
 
 - No email verification, password reset, or MFA (per the approved plan).
-- The React dashboard arrives in M6; only the API is available in this milestone.
 - No per-user monitor cap yet; the proposed default of 100 still needs confirmation.
-- No Caddy/production Compose yet; TLS and edge limits arrive in M7.
+- No production TLS/production Compose yet; the bundled Caddy service is the development
+  HTTP edge. TLS, HSTS, and production edge limits arrive in M7.
+- Dashboard updates are polled (20s, visible tab only), not real-time; on the overview, the
+  monitor card list refreshes on initial load, manual Refresh, or Load more while summary
+  cards and recent executions poll automatically.
+- Full browser E2E is a manual smoke check per the plan; CI runs typecheck, Vitest,
+  production build, and both image builds. The Playwright smoke script is not committed.
 - Heartbeat rate limiting and Prometheus metrics arrive in M7.
 - The worker prunes terminal notification rows after 30 days; expired sessions, untouched
   rate-limit rows, and 30-day execution retention cleanup are not yet swept and remain M7
@@ -333,5 +401,5 @@ Known current limitations:
 
 M0 foundation → M1 auth and tenancy → M2 monitors and secrets → M3 heartbeats and history
 (+ optional source-CIDR allowlist) → M4 worker, detection, and incidents →
-**M5 email notifications and outbox (delivered)** → M6 dashboard → M7 hardening and
+M5 email notifications and outbox → **M6 React dashboard (delivered)** → M7 hardening and
 deployment docs → Phase 5 measured k6 load tests. Each milestone stops for review.
