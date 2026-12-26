@@ -1,11 +1,16 @@
 import asyncio
+import logging
 import signal
 
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
+from app.core.metrics import METRICS, update_db_pool_metrics
+from app.core.metrics_server import MetricsServer
 from app.core.platform import compatible_loop_factory
 from app.db.session import build_engine, build_session_factory
 from app.worker.runner import Worker
+
+logger = logging.getLogger("app.worker")
 
 
 def _install_signal_handlers(stop_event: asyncio.Event) -> None:
@@ -29,10 +34,33 @@ async def run_worker(settings: Settings | None = None) -> None:
     stop_event = asyncio.Event()
     _install_signal_handlers(stop_event)
     worker = Worker(app_settings, session_factory, stop_event=stop_event)
+
+    metrics_server: MetricsServer | None = None
+    if app_settings.metrics_enabled:
+        metrics_server = MetricsServer(
+            host=app_settings.metrics_host,
+            port=app_settings.metrics_port,
+            render=lambda: _render_metrics(engine),
+        )
+        await metrics_server.start()
+        logger.info(
+            "metrics server started",
+            extra={
+                "host": app_settings.metrics_host,
+                "port": metrics_server.bound_port,
+            },
+        )
     try:
         await worker.run()
     finally:
+        if metrics_server is not None:
+            await metrics_server.stop()
         await engine.dispose()
+
+
+def _render_metrics(engine: object) -> str:
+    update_db_pool_metrics(engine)
+    return METRICS.render()
 
 
 def main() -> None:

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.security import generate_heartbeat_token, hash_heartbeat_token
-from app.db.models import IncidentResolution, Monitor, MonitorStatus
+from app.db.models import IncidentResolution, Monitor, MonitorStatus, User
 from app.repositories.monitors import MonitorRepository
 from app.schemas.monitor import MonitorCreate, MonitorUpdate
 from app.services.cursor import decode_time_id_cursor
@@ -40,6 +40,26 @@ async def create_monitor(
     user_id: uuid.UUID,
     payload: MonitorCreate,
 ) -> tuple[Monitor, str]:
+    # Serialize monitor creation per user with a row lock so concurrent requests
+    # cannot race past the per-user cap.
+    owner_id = await db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+    if owner_id is None:
+        raise AppError(
+            status_code=401,
+            code="unauthenticated",
+            message="Authentication required.",
+        )
+    monitor_count = await db.scalar(
+        select(func.count()).select_from(Monitor).where(Monitor.user_id == user_id)
+    )
+    if monitor_count is not None and monitor_count >= settings.max_monitors_per_user:
+        raise AppError(
+            status_code=409,
+            code="monitor_limit_reached",
+            message="Monitor limit reached. Delete an existing monitor before creating another.",
+            details={"limit": settings.max_monitors_per_user},
+        )
+
     token = generate_heartbeat_token()
     repository = MonitorRepository(db, user_id=user_id)
     monitor = await repository.insert(

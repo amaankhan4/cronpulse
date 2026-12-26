@@ -14,6 +14,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.security import hash_session_token, verify_csrf_token
 from app.db.models import AuthSession, User
+from app.services.heartbeat_rate_limit import HeartbeatRateLimiter
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 CSRF_HEADER_NAME = "X-CSRF-Token"
@@ -31,6 +32,10 @@ class AuthContext:
 
 def get_app_settings(request: Request) -> Settings:
     return request.app.state.settings
+
+
+def get_heartbeat_rate_limiter(request: Request) -> HeartbeatRateLimiter:
+    return request.app.state.heartbeat_rate_limiter
 
 
 async def get_db(request: Request) -> AsyncIterator[AsyncSession]:

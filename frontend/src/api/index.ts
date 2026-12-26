@@ -71,6 +71,20 @@ export const api = {
     return apiRequest<void>("/auth/logout", { method: "POST" });
   },
 
+  forgotPassword(email: string): Promise<{ message: string }> {
+    return apiRequest<{ message: string }>("/auth/forgot-password", {
+      method: "POST",
+      body: { email },
+    });
+  },
+
+  resetPassword(token: string, password: string): Promise<void> {
+    return apiRequest<void>("/auth/reset-password", {
+      method: "POST",
+      body: { token, password },
+    });
+  },
+
   getDashboardSummary(signal?: AbortSignal): Promise<DashboardSummary> {
     return apiRequest<DashboardSummary>("/dashboard/summary", { signal });
   },

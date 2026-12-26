@@ -48,15 +48,33 @@ class Settings(BaseSettings):
     session_ttl_days: int = Field(default=14, ge=1, le=90)
     session_cookie_secure: bool | None = None
     max_request_body_bytes: int = Field(default=64 * 1024, ge=1024, le=1024 * 1024)
+    max_monitors_per_user: int = Field(default=100, ge=1, le=10_000)
     auth_rate_window_seconds: int = Field(default=15 * 60, ge=60, le=24 * 60 * 60)
     login_email_rate_limit: int = Field(default=5, ge=1, le=100)
     login_ip_rate_limit: int = Field(default=20, ge=1, le=1_000)
     register_ip_rate_limit: int = Field(default=10, ge=1, le=1_000)
+    forgot_password_email_rate_limit: int = Field(default=3, ge=1, le=100)
+    forgot_password_ip_rate_limit: int = Field(default=10, ge=1, le=1_000)
+    reset_password_ip_rate_limit: int = Field(default=10, ge=1, le=1_000)
+    password_reset_ttl_minutes: int = Field(default=45, ge=30, le=60)
     trusted_proxy_cidrs: str = ""
+
+    heartbeat_token_rate_limit_per_minute: int = Field(default=120, ge=1, le=100_000)
+    heartbeat_token_burst: int = Field(default=30, ge=1, le=10_000)
+    heartbeat_ip_rate_limit_per_minute: int = Field(default=600, ge=1, le=100_000)
+    heartbeat_ip_burst: int = Field(default=120, ge=1, le=10_000)
+    heartbeat_rate_limit_max_keys: int = Field(default=10_000, ge=100, le=1_000_000)
 
     alert_cooldown_seconds: int = Field(default=300, ge=0, le=86_400)
     worker_poll_interval_seconds: float = Field(default=5.0, ge=1.0, le=60.0)
     worker_batch_size: int = Field(default=500, ge=1, le=500)
+    execution_retention_days: int = Field(default=30, ge=1, le=365)
+    retention_interval_seconds: int = Field(default=3600, ge=10, le=86_400)
+
+    metrics_enabled: bool = True
+    metrics_host: str = "0.0.0.0"  # noqa: S104 - internal container port, never published
+    metrics_port: int = Field(default=9100, ge=0, le=65_535)
+    graceful_shutdown_seconds: int = Field(default=20, ge=1, le=120)
 
     email_backend: Literal["console", "smtp"] = "console"
     smtp_host: str = ""
@@ -105,6 +123,16 @@ class Settings(BaseSettings):
         if not value.startswith(("http://", "https://")):
             raise ValueError("APP_BASE_URL must start with http:// or https://")
         return value.rstrip("/")
+
+    @field_validator("metrics_host")
+    @classmethod
+    def validate_metrics_host(cls, value: str) -> str:
+        host = value.strip()
+        if not host:
+            raise ValueError("METRICS_HOST cannot be empty")
+        if len(host) > 255 or any(char.isspace() for char in host):
+            raise ValueError("METRICS_HOST must be a hostname or IP address")
+        return host
 
     @field_validator("trusted_proxy_cidrs")
     @classmethod

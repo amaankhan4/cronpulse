@@ -1,5 +1,11 @@
 const API_BASE = "/api/v1";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const UNAUTHORIZED_EXEMPT_PATHS = [
+  "/auth/login",
+  "/auth/register",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+];
 
 export class ApiError extends Error {
   readonly status: number;
@@ -120,8 +126,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     const apiError = new ApiError(message, response.status, code, envelope?.details ?? null, requestId);
     if (
       response.status === 401 &&
-      !path.startsWith("/auth/login") &&
-      !path.startsWith("/auth/register") &&
+      !UNAUTHORIZED_EXEMPT_PATHS.some((exempt) => path.startsWith(exempt)) &&
       unauthorizedHandler
     ) {
       unauthorizedHandler();

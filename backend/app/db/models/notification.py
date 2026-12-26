@@ -29,6 +29,7 @@ class NotificationKind(StrEnum):
     missed = "missed"
     failure = "failure"
     recovery = "recovery"
+    password_reset = "password_reset"  # noqa: S105 - notification kind, not a secret
 
 
 class NotificationStatus(StrEnum):
@@ -45,8 +46,14 @@ class Notification(Base):
     __tablename__ = "notifications"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('missed', 'failure', 'recovery')",
+            "kind IN ('missed', 'failure', 'recovery', 'password_reset')",
             name="kind_valid",
+        ),
+        CheckConstraint(
+            "(kind = 'password_reset' AND monitor_id IS NULL AND incident_id IS NULL) OR "
+            "(kind IN ('missed', 'failure', 'recovery') "
+            "AND monitor_id IS NOT NULL AND incident_id IS NOT NULL)",
+            name="target_consistent",
         ),
         CheckConstraint(
             "status IN ('pending', 'sending', 'sent', 'failed', 'cancelled')",
@@ -76,15 +83,15 @@ class Notification(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
-    monitor_id: Mapped[uuid.UUID] = mapped_column(
+    monitor_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid,
         ForeignKey("monitors.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
-    incident_id: Mapped[int] = mapped_column(
+    incident_id: Mapped[int | None] = mapped_column(
         BigInteger,
         ForeignKey("incidents.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     recipient_email: Mapped[str] = mapped_column(String(320), nullable=False)

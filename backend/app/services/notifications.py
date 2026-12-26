@@ -1,12 +1,14 @@
 import html
 import random
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.metrics import record_notification_enqueued
 from app.db.models import (
     IncidentKind,
     Monitor,
@@ -167,6 +169,86 @@ def render_recovery_email(
     )
 
 
+def render_password_reset_email(
+    *,
+    app_name: str,
+    reset_url: str,
+    ttl_minutes: int,
+) -> NotificationContent:
+    """Render a safe password-reset email containing the one-time link."""
+
+    safe_app = _single_line(app_name) or "CronPulse"
+    subject = sanitize_subject(f"[{safe_app}] Reset your password")
+    summary = (
+        f"We received a request to reset your {safe_app} password. "
+        "Open the link below to choose a new password."
+    )
+    text_lines = [
+        "Hello,",
+        "",
+        summary,
+        "",
+        reset_url,
+        "",
+        f"This link expires in {ttl_minutes} minutes and can be used once.",
+        "If you did not request a password reset, you can ignore this email; "
+        "your password will not change.",
+        "",
+        "For your security, never share this link with anyone.",
+    ]
+    body_html = (
+        "<!doctype html><html><body>"
+        f"<h1>{_escaped(safe_app)} password reset</h1>"
+        f"<p>{_escaped(summary)}</p>"
+        f'<p><a href="{_escaped(reset_url)}" rel="noopener noreferrer">'
+        "Choose a new password</a></p>"
+        f"<p>This link expires in {ttl_minutes} minutes and can be used once.</p>"
+        "<p>If you did not request a password reset, you can ignore this email; "
+        "your password will not change.</p>"
+        '<hr><p style="color:#555">For your security, never share this link with anyone.</p>'
+        "</body></html>"
+    )
+    return NotificationContent(
+        subject=subject,
+        body_text="\n".join(text_lines),
+        body_html=body_html,
+    )
+
+
+async def enqueue_password_reset_email(
+    db: AsyncSession,
+    *,
+    app_name: str,
+    user_id: uuid.UUID,
+    recipient_email: str,
+    token_hash: bytes,
+    reset_url: str,
+    ttl_minutes: int,
+    max_attempts: int,
+) -> bool:
+    content = render_password_reset_email(
+        app_name=app_name,
+        reset_url=reset_url,
+        ttl_minutes=ttl_minutes,
+    )
+    notification_id = await NotificationRepository(db).insert_if_absent(
+        dedupe_key=f"password_reset:{token_hash.hex()}",
+        user_id=user_id,
+        monitor_id=None,
+        incident_id=None,
+        kind=NotificationKind.password_reset.value,
+        recipient_email=recipient_email,
+        subject=content.subject,
+        body_text=content.body_text,
+        body_html=content.body_html,
+        max_attempts=max_attempts,
+    )
+    if notification_id is None:
+        return False
+    record_notification_enqueued(kind=NotificationKind.password_reset.value)
+    return True
+
+
 async def _recipient_email(db: AsyncSession, monitor: Monitor) -> str:
     email = await db.scalar(select(User.email).where(User.id == monitor.user_id))
     if email is None:
@@ -203,6 +285,8 @@ async def enqueue_incident_alert(
         body_html=content.body_html,
         max_attempts=max_attempts,
     )
+    if notification_id is not None:
+        record_notification_enqueued(kind=kind.value)
     return notification_id is not None
 
 
@@ -235,6 +319,8 @@ async def enqueue_recovery_notification(
         body_html=content.body_html,
         max_attempts=max_attempts,
     )
+    if notification_id is not None:
+        record_notification_enqueued(kind=NotificationKind.recovery.value)
     return notification_id is not None
 
 

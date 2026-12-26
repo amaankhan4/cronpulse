@@ -40,6 +40,7 @@ _RESERVED_LOG_KEYS = frozenset(
 _REDACTION_PATTERNS: Final = (
     (re.compile(r"\$argon2(?:id|i|d)\$[^\s\"',)\]]+"), "[redacted-argon2-hash]"),
     (re.compile(r"cp_hb_[A-Za-z0-9_-]+"), "[redacted-heartbeat-token]"),
+    (re.compile(r"cp_pw_[A-Za-z0-9_-]+"), "[redacted-password-reset-token]"),
     (
         re.compile(r"\bv1\.[0-9a-fA-F-]{36}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"),
         "[redacted-csrf-token]",

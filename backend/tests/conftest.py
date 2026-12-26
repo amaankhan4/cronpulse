@@ -30,6 +30,7 @@ def test_settings() -> Settings:
         app_secret_key=TEST_SECRET_KEY,
         database_url=os.getenv("TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL),
         log_level="INFO",
+        metrics_port=0,
     )
 
 
@@ -113,6 +114,7 @@ def unavailable_db_client() -> Iterator[TestClient]:
         database_url=("postgresql+psycopg://cronpulse:not-the-real-password@127.0.0.1:1/cronpulse"),
         db_connect_timeout_seconds=1,
         log_level="WARNING",
+        metrics_enabled=False,
     )
     with TestClient(
         create_app(settings),
@@ -160,8 +162,8 @@ def clean_database(
     def truncate() -> None:
         with database() as connection:
             connection.execute(
-                "TRUNCATE TABLE notifications, incidents, executions, monitors, "
-                "rate_limit_events, sessions, users RESTART IDENTITY CASCADE"
+                "TRUNCATE TABLE notifications, password_reset_tokens, incidents, "
+                "executions, monitors, rate_limit_events, sessions, users RESTART IDENTITY CASCADE"
             )
 
     truncate()

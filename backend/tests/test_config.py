@@ -156,3 +156,65 @@ def test_trusted_proxy_networks_are_parsed() -> None:
     settings = make_settings(trusted_proxy_cidrs="10.0.0.0/8, 2001:db8:ffff::/48")
 
     assert len(settings.trusted_proxy_networks) == 2
+
+
+def test_hardening_settings_have_safe_defaults() -> None:
+    settings = make_settings()
+
+    assert settings.max_monitors_per_user == 100
+    assert 30 <= settings.password_reset_ttl_minutes <= 60
+    assert settings.password_reset_ttl_minutes == 45
+    assert settings.forgot_password_email_rate_limit == 3
+    assert settings.forgot_password_ip_rate_limit == 10
+    assert settings.reset_password_ip_rate_limit == 10
+    assert settings.execution_retention_days == 30
+    assert settings.retention_interval_seconds == 3600
+    assert settings.heartbeat_token_burst == 30
+    assert settings.heartbeat_token_rate_limit_per_minute == 120
+    assert settings.heartbeat_ip_burst == 120
+    assert settings.heartbeat_ip_rate_limit_per_minute == 600
+    assert settings.heartbeat_rate_limit_max_keys == 10_000
+    assert settings.metrics_enabled is True
+    assert settings.metrics_host == "0.0.0.0"  # noqa: S104 - default binds internal port
+    assert settings.metrics_port == 9100
+    assert settings.graceful_shutdown_seconds == 20
+
+
+def test_hardening_setting_bounds_are_validated() -> None:
+    with pytest.raises(ValidationError):
+        make_settings(max_monitors_per_user=0)
+    with pytest.raises(ValidationError):
+        make_settings(password_reset_ttl_minutes=29)
+    with pytest.raises(ValidationError):
+        make_settings(password_reset_ttl_minutes=61)
+    with pytest.raises(ValidationError):
+        make_settings(execution_retention_days=0)
+    with pytest.raises(ValidationError):
+        make_settings(execution_retention_days=366)
+    with pytest.raises(ValidationError):
+        make_settings(retention_interval_seconds=9)
+    with pytest.raises(ValidationError):
+        make_settings(metrics_port=65_536)
+    with pytest.raises(ValidationError, match="METRICS_HOST"):
+        make_settings(metrics_host=" ")
+    with pytest.raises(ValidationError, match="METRICS_HOST"):
+        make_settings(metrics_host="bad host")
+    with pytest.raises(ValidationError):
+        make_settings(graceful_shutdown_seconds=0)
+    with pytest.raises(ValidationError):
+        make_settings(heartbeat_token_burst=0)
+    with pytest.raises(ValidationError):
+        make_settings(heartbeat_rate_limit_max_keys=99)
+
+    configured = make_settings(
+        max_monitors_per_user=250,
+        password_reset_ttl_minutes=30,
+        execution_retention_days=7,
+        metrics_port=0,
+        graceful_shutdown_seconds=30,
+    )
+    assert configured.max_monitors_per_user == 250
+    assert configured.password_reset_ttl_minutes == 30
+    assert configured.execution_retention_days == 7
+    assert configured.metrics_port == 0
+    assert configured.graceful_shutdown_seconds == 30

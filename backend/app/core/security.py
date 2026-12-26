@@ -75,6 +75,16 @@ def hash_heartbeat_token(token: str) -> bytes:
     return hashlib.sha256(token.encode("utf-8")).digest()
 
 
+def generate_password_reset_token() -> str:
+    """Return a 256-bit single-use password reset token for an email link."""
+
+    return f"cp_pw_{secrets.token_urlsafe(32)}"
+
+
+def hash_password_reset_token(token: str) -> bytes:
+    return hashlib.sha256(token.encode("utf-8")).digest()
+
+
 def _base64url_encode(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 

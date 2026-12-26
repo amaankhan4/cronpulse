@@ -13,10 +13,12 @@ import { AppLayout } from "./components/AppLayout";
 import { ErrorBanner, FullPageLoader } from "./components/Feedback";
 import { CreateMonitorPage } from "./pages/CreateMonitorPage";
 import { DashboardPage } from "./pages/DashboardPage";
+import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MonitorDetailPage } from "./pages/MonitorDetailPage";
 import { NotificationSettingsPage } from "./pages/NotificationSettingsPage";
 import { RegisterPage } from "./pages/RegisterPage";
+import { ResetPasswordPage } from "./pages/ResetPasswordPage";
 
 function BootGate({ children }: { children: ReactNode }) {
   const { user, loading, bootError, refresh } = useAuth();
@@ -74,6 +76,15 @@ export function AppRoutes() {
             </PublicOnly>
           }
         />
+        <Route
+          path="/forgot-password"
+          element={
+            <PublicOnly>
+              <ForgotPasswordPage />
+            </PublicOnly>
+          }
+        />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route element={<RequireAuth />}>
           <Route element={<AppLayout />}>
             <Route index element={<DashboardPage />} />

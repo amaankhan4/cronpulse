@@ -6,6 +6,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.core.metrics import set_due_backlog
 from app.db.models import (
     ExecutionStatus,
     IncidentKind,
@@ -49,6 +50,21 @@ async def sweep_due_monitors(
     sweep_now = now if now is not None else await db.scalar(select(func.now()))
     if sweep_now is None:
         raise RuntimeError("Database did not return a timestamp")
+
+    due_count, oldest_due = (
+        await db.execute(
+            select(func.count(Monitor.id), func.min(Monitor.next_due_at)).where(
+                Monitor.status.in_(tuple(_ACTIVE_STATUSES)),
+                Monitor.paused_at.is_(None),
+                Monitor.next_due_at.is_not(None),
+                Monitor.next_due_at <= sweep_now,
+            )
+        )
+    ).one()
+    lag_seconds = (
+        max((sweep_now - oldest_due).total_seconds(), 0.0) if oldest_due is not None else 0.0
+    )
+    set_due_backlog(count=int(due_count or 0), lag_seconds=lag_seconds)
 
     statement = (
         select(Monitor)

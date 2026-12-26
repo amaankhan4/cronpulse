@@ -78,6 +78,9 @@ export function LoginPage() {
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
+          <p className="field-hint">
+            <Link to="/forgot-password">Forgot password?</Link>
+          </p>
         </div>
         <button type="submit" className="btn btn-primary btn-block" disabled={submitting}>
           {submitting ? "Signing in…" : "Sign in"}

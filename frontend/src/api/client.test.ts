@@ -121,6 +121,29 @@ describe("apiRequest", () => {
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
 
+  it("does not notify the unauthorized handler for password reset requests", async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ error: { code: "rate_limited", message: "Try again later." } }),
+            { status: 401, headers: { "Content-Type": "application/json" } },
+          ),
+      ),
+    );
+
+    await expect(
+      apiRequest("/auth/forgot-password", { method: "POST", body: { email: "a@b.co" } }),
+    ).rejects.toBeInstanceOf(ApiError);
+    await expect(
+      apiRequest("/auth/reset-password", { method: "POST", body: { token: "t", password: "p" } }),
+    ).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
   it("maps network failures to a friendly ApiError", async () => {
     vi.stubGlobal(
       "fetch",

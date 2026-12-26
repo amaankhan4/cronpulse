@@ -38,13 +38,14 @@ def test_formatter_redacts_emails_hashes_and_tokens() -> None:
     )
     heartbeat_token = "cp_hb_secret-token-value"
     csrf_token = "v1.123e4567-e89b-12d3-a456-426614174000.nonce.signature"
+    reset_token = "cp_pw_reset-token-value_123"
     record = logging.LogRecord(
         name="app.test",
         level=logging.ERROR,
         pathname=__file__,
         lineno=10,
-        msg="failed for %s with %s and %s and %s",
-        args=(email, argon_hash, heartbeat_token, csrf_token),
+        msg="failed for %s with %s and %s and %s and %s",
+        args=(email, argon_hash, heartbeat_token, csrf_token, reset_token),
         exc_info=None,
     )
 
@@ -54,8 +55,32 @@ def test_formatter_redacts_emails_hashes_and_tokens() -> None:
     assert argon_hash not in payload["message"]
     assert heartbeat_token not in payload["message"]
     assert csrf_token not in payload["message"]
+    assert reset_token not in payload["message"]
     assert "[redacted-email]" in payload["message"]
     assert "[redacted-argon2-hash]" in payload["message"]
+    assert "[redacted-password-reset-token]" in payload["message"]
+
+
+def test_formatter_redacts_password_reset_links_in_messages_and_fields() -> None:
+    token = "cp_pw_" + "A" * 43
+    reset_url = f"https://cronpulse.example/reset-password?token={token}"
+    record = logging.LogRecord(
+        name="app.test",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=10,
+        msg="queued reset for %s",
+        args=(reset_url,),
+        exc_info=None,
+    )
+    record.reset_url = reset_url
+
+    payload = json.loads(JsonFormatter(service="api").format(record))
+
+    assert token not in payload["message"]
+    assert token not in payload["reset_url"]
+    assert "[redacted-password-reset-token]" in payload["message"]
+    assert "[redacted-password-reset-token]" in payload["reset_url"]
 
 
 def test_formatter_redacts_exception_text() -> None:

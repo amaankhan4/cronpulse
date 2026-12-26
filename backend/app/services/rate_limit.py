@@ -123,3 +123,47 @@ async def consume_register_attempt(
         limit=settings.register_ip_rate_limit,
         window_seconds=settings.auth_rate_window_seconds,
     )
+
+
+async def consume_forgot_password_attempts(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    email: str,
+    client_ip: str,
+) -> None:
+    # Attempts are recorded for every submitted email, known or unknown, so the
+    # throttle behavior cannot be used to enumerate accounts.
+    email_key, _email_event = await _add_event(
+        db, settings, action="forgot_password_email", value=email
+    )
+    ip_key, _ip_event = await _add_event(db, settings, action="forgot_password_ip", value=client_ip)
+    await db.commit()
+    await _enforce_count(
+        db,
+        key_hash=email_key,
+        limit=settings.forgot_password_email_rate_limit,
+        window_seconds=settings.auth_rate_window_seconds,
+    )
+    await _enforce_count(
+        db,
+        key_hash=ip_key,
+        limit=settings.forgot_password_ip_rate_limit,
+        window_seconds=settings.auth_rate_window_seconds,
+    )
+
+
+async def consume_password_reset_attempt(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    client_ip: str,
+) -> None:
+    key_hash, _event = await _add_event(db, settings, action="reset_password_ip", value=client_ip)
+    await db.commit()
+    await _enforce_count(
+        db,
+        key_hash=key_hash,
+        limit=settings.reset_password_ip_rate_limit,
+        window_seconds=settings.auth_rate_window_seconds,
+    )

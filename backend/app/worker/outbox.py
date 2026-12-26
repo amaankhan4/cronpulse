@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import random
 import re
@@ -9,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.logging import redact_sensitive_text
-from app.db.models import Notification
+from app.core.metrics import record_notification_delivery, set_outbox_pending
+from app.db.models import Notification, NotificationKind, NotificationStatus
 from app.repositories.notifications import NotificationRepository
 from app.services.email import (
     EmailTransport,
@@ -38,6 +40,7 @@ class DispatchResult:
     failed: int = 0
     cancelled: int = 0
     stale_recovered: int = 0
+    released: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +107,39 @@ async def prune_notification_log(
         return PruneResult(deleted=deleted)
 
 
+async def release_claimed_notifications(
+    session_factory: async_sessionmaker[AsyncSession],
+    notification_ids: list[int],
+) -> int:
+    if not notification_ids:
+        return 0
+    async with session_factory() as session:
+        now = await _database_now(session)
+        released = await NotificationRepository(session).release_claimed(
+            notification_ids,
+            now=now,
+        )
+        await session.commit()
+        return released
+
+
+async def update_outbox_metrics(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    """Refresh pending count/age gauges from the durable outbox state."""
+
+    async with session_factory() as session:
+        now = await _database_now(session)
+        count, oldest = (
+            await session.execute(
+                select(
+                    func.count(Notification.id),
+                    func.min(Notification.created_at),
+                ).where(Notification.status == NotificationStatus.pending.value)
+            )
+        ).one()
+    age = max((now - oldest).total_seconds(), 0.0) if oldest is not None else 0.0
+    set_outbox_pending(count=int(count or 0), oldest_age_seconds=age)
+
+
 async def dispatch_due_notifications(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
@@ -111,6 +147,7 @@ async def dispatch_due_notifications(
     *,
     batch_size: int | None = None,
     rng: random.Random | None = None,
+    stop_event: asyncio.Event | None = None,
 ) -> DispatchResult:
     """Claim due notifications, send outside the transaction, and record outcomes."""
 
@@ -129,10 +166,22 @@ async def dispatch_due_notifications(
     retried = 0
     failed = 0
     cancelled = 0
-    for notification in batch.notifications:
+    released = 0
+    for index, notification in enumerate(batch.notifications):
+        if stop_event is not None and stop_event.is_set():
+            remaining_ids = [item.id for item in batch.notifications[index:]]
+            released = await release_claimed_notifications(session_factory, remaining_ids)
+            logger.info(
+                "outbox dispatch interrupted for shutdown",
+                extra={"released": released},
+            )
+            break
+        is_password_reset = notification.kind == NotificationKind.password_reset.value
         log_context = {
             "notification_id": notification.id,
-            "monitor_id": str(notification.monitor_id),
+            "monitor_id": (
+                str(notification.monitor_id) if notification.monitor_id is not None else None
+            ),
             "kind": notification.kind,
             "attempts": notification.attempts,
         }
@@ -148,16 +197,19 @@ async def dispatch_due_notifications(
                         notification.id,
                         last_error=error_text,
                         now=now,
+                        scrub_body=is_password_reset,
                     )
                     await session.commit()
                 if updated is None:
                     cancelled += 1
+                    record_notification_delivery(result="cancelled")
                     logger.info(
                         "notification cancelled during delivery",
                         extra=log_context,
                     )
                     continue
                 failed += 1
+                record_notification_delivery(result="failed")
                 logger.error(
                     "notification failed",
                     extra={
@@ -179,12 +231,14 @@ async def dispatch_due_notifications(
                     await session.commit()
                 if updated is None:
                     cancelled += 1
+                    record_notification_delivery(result="cancelled")
                     logger.info(
                         "notification cancelled during delivery",
                         extra=log_context,
                     )
                     continue
                 retried += 1
+                record_notification_delivery(result="retried")
                 logger.warning(
                     "notification retry scheduled",
                     extra={
@@ -199,18 +253,22 @@ async def dispatch_due_notifications(
                 updated = await NotificationRepository(session).mark_sent(
                     notification.id,
                     now=now,
+                    scrub_body=is_password_reset,
                 )
                 await session.commit()
             if updated is None:
                 cancelled += 1
+                record_notification_delivery(result="cancelled")
                 logger.info(
                     "notification cancelled during delivery",
                     extra=log_context,
                 )
                 continue
             sent += 1
+            record_notification_delivery(result="sent")
             logger.info("notification sent", extra=log_context)
 
+    await update_outbox_metrics(session_factory)
     return DispatchResult(
         claimed=len(batch.notifications),
         sent=sent,
@@ -218,4 +276,5 @@ async def dispatch_due_notifications(
         failed=failed,
         cancelled=cancelled,
         stale_recovered=batch.stale_recovered,
+        released=released,
     )

@@ -14,10 +14,22 @@ from app.api.deps import (
 from app.core.config import Settings
 from app.core.security import create_csrf_token
 from app.db.models import AuthSession
-from app.schemas.auth import LoginRequest, RegisterRequest, UserRead
+from app.schemas.auth import (
+    ForgotPasswordRequest,
+    LoginRequest,
+    PasswordResetRequested,
+    RegisterRequest,
+    ResetPasswordRequest,
+    UserRead,
+)
 from app.services.auth import login_user, register_user, revoke_session
+from app.services.password_reset import confirm_password_reset, request_password_reset
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+_GENERIC_RESET_MESSAGE = (
+    "If an account exists for that email, password reset instructions have been sent."
+)
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 AppSettings = Annotated[Settings, Depends(get_app_settings)]
@@ -117,6 +129,53 @@ async def login(
     _set_auth_cookies(response, settings, auth_session, session_token)
     _no_store(response)
     return UserRead.model_validate(user)
+
+
+@router.post(
+    "/forgot-password",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=PasswordResetRequested,
+    summary="Request a password reset email",
+)
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    response: Response,
+    db: DbSession,
+    settings: AppSettings,
+    client_ip: Annotated[str, Depends(get_client_ip)],
+) -> PasswordResetRequested:
+    await request_password_reset(
+        db,
+        settings,
+        email=payload.email,
+        client_ip=client_ip,
+    )
+    _no_store(response)
+    return PasswordResetRequested(message=_GENERIC_RESET_MESSAGE)
+
+
+@router.post(
+    "/reset-password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Set a new password using a reset token",
+)
+async def reset_password(
+    payload: ResetPasswordRequest,
+    db: DbSession,
+    settings: AppSettings,
+    client_ip: Annotated[str, Depends(get_client_ip)],
+) -> Response:
+    await confirm_password_reset(
+        db,
+        settings,
+        token=payload.token,
+        new_password=payload.password,
+        client_ip=client_ip,
+    )
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    _clear_auth_cookies(response, settings)
+    _no_store(response)
+    return response
 
 
 @router.post(

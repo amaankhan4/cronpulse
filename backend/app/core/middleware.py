@@ -9,6 +9,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import Settings
 from app.core.errors import build_error_content
+from app.core.metrics import record_http_request
 from app.core.request_context import request_id_var
 
 logger = logging.getLogger("app.access")
@@ -98,11 +99,22 @@ class RequestContextMiddleware:
             )
             await response(scope, receive, send_wrapper)
         finally:
-            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            elapsed = max(time.perf_counter() - started, 0.0)
+            duration_ms = round(elapsed * 1000, 2)
+            method = str(scope.get("method", ""))
+            route = scope.get("route")
+            route_path = getattr(route, "path", None)
+            safe_metric_route = route_path if isinstance(route_path, str) else "unmatched"
+            record_http_request(
+                method=method,
+                route=safe_metric_route,
+                status=status_code,
+                duration_seconds=elapsed,
+            )
             logger.info(
                 "request completed",
                 extra={
-                    "method": scope.get("method"),
+                    "method": method,
                     "path": _safe_path(scope),
                     "status": status_code,
                     "duration_ms": duration_ms,

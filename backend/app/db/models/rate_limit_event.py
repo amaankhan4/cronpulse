@@ -14,6 +14,7 @@ class RateLimitEvent(Base):
             "key_hash",
             desc("occurred_at"),
         ),
+        Index("ix_rate_limit_events_occurred_at", "occurred_at"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)

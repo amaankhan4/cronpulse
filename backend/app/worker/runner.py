@@ -13,6 +13,7 @@ from app.worker.outbox import (
     dispatch_due_notifications,
     prune_notification_log,
 )
+from app.worker.retention import RetentionResult, run_retention
 
 logger = logging.getLogger("app.worker")
 
@@ -49,10 +50,14 @@ class Worker:
             self.session_factory,
             self.settings,
             self.transport,
+            stop_event=self.stop_event,
         )
 
     async def prune_once(self) -> PruneResult:
         return await prune_notification_log(self.session_factory, self.settings)
+
+    async def retention_once(self) -> RetentionResult:
+        return await run_retention(self.session_factory, self.settings)
 
     async def _detect_iteration(self) -> None:
         result = await self.run_once()
@@ -79,6 +84,7 @@ class Worker:
                     "failed": result.failed,
                     "cancelled": result.cancelled,
                     "stale_recovered": result.stale_recovered,
+                    "released": result.released,
                 },
             )
         pruned = await self.prune_once()
@@ -86,6 +92,20 @@ class Worker:
             logger.info(
                 "notification log pruned",
                 extra={"deleted": pruned.deleted},
+            )
+
+    async def _retention_iteration(self) -> None:
+        result = await self.retention_once()
+        if result.total_deleted:
+            logger.info(
+                "retention cleanup completed",
+                extra={
+                    "executions_deleted": result.executions_deleted,
+                    "sessions_deleted": result.sessions_deleted,
+                    "rate_limit_events_deleted": result.rate_limit_events_deleted,
+                    "password_reset_tokens_deleted": result.password_reset_tokens_deleted,
+                    "total_deleted": result.total_deleted,
+                },
             )
 
     async def _run_loop(
@@ -116,6 +136,7 @@ class Worker:
             extra={
                 "poll_interval_seconds": self.settings.worker_poll_interval_seconds,
                 "outbox_poll_interval_seconds": self.settings.outbox_poll_interval_seconds,
+                "retention_interval_seconds": self.settings.retention_interval_seconds,
                 "email_backend": self.settings.email_backend,
             },
         )
@@ -129,6 +150,11 @@ class Worker:
                 loop_name="outbox",
                 interval_seconds=self.settings.outbox_poll_interval_seconds,
                 iteration=self._outbox_iteration,
+            ),
+            self._run_loop(
+                loop_name="retention",
+                interval_seconds=float(self.settings.retention_interval_seconds),
+                iteration=self._retention_iteration,
             ),
         )
         logger.info("worker stopped")

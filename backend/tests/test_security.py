@@ -7,9 +7,11 @@ from pydantic import SecretStr
 from app.core.security import (
     create_csrf_token,
     generate_heartbeat_token,
+    generate_password_reset_token,
     generate_session_token,
     hash_heartbeat_token,
     hash_password,
+    hash_password_reset_token,
     hash_session_token,
     password_needs_rehash,
     rate_limit_key,
@@ -62,6 +64,23 @@ def test_heartbeat_tokens_are_random_prefixed_and_hashed_with_sha256() -> None:
     assert digest == hashlib.sha256(first.encode("utf-8")).digest()
     assert digest != first.encode("utf-8")
     assert digest != hash_heartbeat_token(second)
+
+
+def test_password_reset_tokens_are_random_prefixed_and_hashed_with_sha256() -> None:
+    first = generate_password_reset_token()
+    second = generate_password_reset_token()
+    digest = hash_password_reset_token(first)
+    encoded_secret = first.removeprefix("cp_pw_")
+    decoded = base64.urlsafe_b64decode(encoded_secret + "=" * (-len(encoded_secret) % 4))
+
+    assert first.startswith("cp_pw_")
+    assert first != second
+    assert len(decoded) == 32
+    assert len(digest) == 32
+    assert digest == hashlib.sha256(first.encode("utf-8")).digest()
+    assert digest != first.encode("utf-8")
+    assert digest != hash_password_reset_token(second)
+    assert hash_password_reset_token(first) == digest
 
 
 def test_csrf_token_is_bound_to_session_and_detects_tampering() -> None:
