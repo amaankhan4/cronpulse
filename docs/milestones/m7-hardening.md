@@ -337,8 +337,13 @@ Run with Git Bash against the local dev Compose stack (`COMPOSE_FILE=docker-comp
 - GitHub Actions workflow now runs backend Alembic upgrade + drift check, Compose config
   validation (dev and prod), and Caddyfile validation in addition to existing lint,
   format, backend/frontend tests, build, and image builds.
-- Run result: recorded in the follow-up commit after CI completed on `master` with all
-  jobs green.
+- Run
+  [`50079230457`](https://github.com/amaankhan4/cronpulse/actions/runs/50079230457)
+  on `master` (`dfc3b7e`) completed successfully: **Backend quality and tests** (lint,
+  format check, 244 tests against PostgreSQL 17, Alembic upgrade + drift check),
+  **Frontend quality and tests** (typecheck, 32 Vitest tests, production build), and
+  **Container image builds** (backend and frontend images, Compose config validation for
+  both stacks, Caddyfile validation).
 
 ## Important decisions and trade-offs
 
