@@ -32,3 +32,7 @@ Thumbs.db
 backups/
 *.log
 pgdata/
+
+# Load-test artifacts (seed data and raw results)
+loadtest/data.json
+loadtest/results/

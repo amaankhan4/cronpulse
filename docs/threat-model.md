@@ -211,7 +211,10 @@ Trust boundaries:
   `.env.production`/Compose env and must be protected on the host.
 - Automatic HTTPS depends on public DNS pointing at the host and reachable ports 80/443;
   the local smoke test validated Caddy with a localhost issuer, not public ACME issuance.
-- No k6 load-test evidence yet (Phase 5 is separate and not started).
+- Load-test evidence is limited to one development laptop (see
+  [`docs/load-testing.md`](load-testing.md)): the single API process saturates at ~83 req/s,
+  multi-replica behavior and 500/1,000 req/s targets are unmeasured, retention at
+  multi-million-row scale was not exercised, and k6 ran on the same host as the API.
 
 ## 5. Review outcome
 

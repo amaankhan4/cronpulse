@@ -12,7 +12,8 @@ and sends email alerts. **CronPulse never executes or schedules customer workloa
 > the per-user monitor cap (default 100), bounded heartbeat rate limiting, batched
 > retention cleanup, internal Prometheus metrics, graceful shutdown hardening, production
 > Compose + Caddy HTTPS, backup/restore scripts, runbook, and threat-model review are
-> implemented. Phase 5 k6 load tests remain separate and have not been started. See
+> implemented. Phase 5 k6 load testing was executed on a development laptop; the measured
+> report is in [`docs/load-testing.md`](docs/load-testing.md). See
 > [`docs/phase-1-plan.md`](docs/phase-1-plan.md),
 > [`docs/threat-model.md`](docs/threat-model.md), [`docs/runbook.md`](docs/runbook.md),
 > and the milestone records:
@@ -541,11 +542,15 @@ Known current limitations:
   unique dedupe keys prevent duplicate outbox rows, not duplicate SMTP deliveries).
 - Login/reset throttling can temporarily block an account under a deliberate attack; this is
   the accepted trade-off for brute-force resistance.
-- Phase 5 k6 load tests and the performance report have not been started.
+- Load testing was executed on one development laptop with k6 (scripts in `loadtest/`,
+  report in [`docs/load-testing.md`](docs/load-testing.md)): the single API process
+  saturates at ~83 req/s, so the 500/1,000 req/s tiers and 100K–10M-execution datasets
+  are unmeasured; multi-replica behavior and retention at scale remain open.
 
 ## Roadmap
 
 M0 foundation → M1 auth and tenancy → M2 monitors and secrets → M3 heartbeats and history
 (+ optional source-CIDR allowlist) → M4 worker, detection, and incidents →
 M5 email notifications and outbox → M6 React dashboard → **M7 production hardening and
-docs (delivered)** → Phase 5 measured k6 load tests (separate approval, not started).
+docs (delivered)** → **Phase 5 k6 load testing (executed; report in
+[`docs/load-testing.md`](docs/load-testing.md))**.

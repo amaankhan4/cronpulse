@@ -4,8 +4,8 @@
 > Plan date: 2026-12-15
 > Delivery addenda: §10–§12. Delivered milestones are recorded in
 > [`docs/milestones/`](milestones/) and the security review in
-> [`docs/threat-model.md`](threat-model.md). Phase 5 k6 load tests remain separate and
-> have not been started.
+> [`docs/threat-model.md`](threat-model.md). Phase 5 k6 load testing was executed
+> and is reported in [`docs/load-testing.md`](load-testing.md).
 
 ---
 
@@ -527,6 +527,12 @@ Estimates assume focused full-time implementation with AI assistance; review tur
 - **Measure and record:** throughput, p50/p95/p99 latency, error rate, CPU, memory, DB CPU/connections/locks, outbox/backlog age, detection lag, recovery time after worker/API restart, duplicate alerts, data correctness.
 - **Report:** hardware, OS, Postgres settings, pool sizes, commit SHA, dataset/retention, k6 script, raw output. No benchmark numbers will be claimed until actually executed. Results and limitations go in `docs/load-testing.md`.
 
+**Delivered (2026-12-27):** scripts in `loadtest/` and measured results in
+[`docs/load-testing.md`](load-testing.md). The single-host development laptop saturates at
+~83 req/s with one API process, so the 500/1,000 req/s and 100K–10M-execution tiers were not
+reached; reads, writes, heartbeat ingest, limiter behavior, and worker lag were measured,
+and pool exhaustion under load was identified as the failure mode to address.
+
 ---
 
 ## 9. Assumptions and decisions requiring approval
@@ -644,5 +650,23 @@ Estimates assume focused full-time implementation with AI assistance; review tur
   rehearsal passed (checksum and refusal checks included); production Compose config/Caddy
   validation and local HTTPS smoke passed. Full CI results are recorded in the M7 milestone
   document.
-- Phase 5 k6 load tests and the performance report remain separate and have not been
-  started.
+- Phase 5 k6 load testing was executed after M7; see §13.
+
+## 13. Phase 5 load testing delivery (2026-12-27)
+
+- Phase 5 was executed on request. Scripts live in `loadtest/` (`seed.py`,
+  `heartbeat.js`, `reads.js`, `writes.js`, `run.ps1`, `summarize.py`) and the measured
+  report is [`docs/load-testing.md`](load-testing.md). k6 v2.4.0 ran from the
+  `grafana/k6` image against the Compose stack.
+- Measured on one development laptop (Ryzen 7 260, 8C/16T, Docker Desktop, PostgreSQL
+  17.12, one API process, pool 10+10): heartbeat ingest was stable at 40 it/s
+  (≈60 req/s, p95 47 ms in the clean run, zero errors); the system saturated at
+  ~83 req/s (p95 ≈ 5.6–6.0 s, HTTP 500 pool-checkout timeouts, API at ~100 % of one
+  core, PostgreSQL < 30 %). Authenticated reads at 80 req/s had p95 22 ms and
+  monitor create/delete at 20 req/s had p95 39 ms, both error-free. The default
+  heartbeat limiter admitted exactly 719 requests in the first minute (120 burst +
+  600/min refill). Worker detection lag and outbox backlog stayed at zero.
+- The 500/1,000 req/s tiers and 100K–10M-execution datasets were not reached on this
+  hardware; the report records that limitation. First follow-up identified: scale
+  API processes/replicas before the database, and turn pool-checkout timeouts into a
+  retryable 503 instead of a 500.
