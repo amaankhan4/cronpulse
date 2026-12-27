@@ -56,6 +56,11 @@ jobs:
       - name: Run tests
         run: uv run pytest
 
+      - name: Check migrations match models
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
+
   frontend:
     name: Frontend quality and tests
     runs-on: ubuntu-latest
@@ -98,3 +103,20 @@ jobs:
 
       - name: Build frontend image
         run: docker build --tag cronpulse-frontend:ci frontend
+
+      - name: Validate Compose files
+        env:
+          APP_SECRET_KEY: ci-only-secret-key-with-at-least-32-characters
+          APP_BASE_URL: https://monitor.example.com
+          CRONPULSE_DOMAIN: monitor.example.com
+          POSTGRES_PASSWORD: ci-compose-password
+          SMTP_HOST: smtp.example.com
+          SMTP_FROM_EMAIL: alerts@example.com
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.prod.yml config --quiet
+
+      - name: Validate Caddy configuration
+        run: |
+          docker run --rm cronpulse-frontend:ci caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          docker run --rm -e CRONPULSE_DOMAIN=monitor.example.com -v "$PWD/frontend/Caddyfile.prod:/etc/caddy/Caddyfile:ro" cronpulse-frontend:ci caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile

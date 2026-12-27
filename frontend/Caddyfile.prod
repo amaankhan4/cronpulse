@@ -1,0 +1,61 @@
+{
+	admin off
+}
+
+# Container-local liveness endpoint for the Docker healthcheck only. This listener
+# binds to loopback inside the container and is never published by Compose.
+http://127.0.0.1:8081 {
+	respond /health/live "ok" 200
+	respond * "Not Found" 404
+}
+
+# Production edge. Requests to CRONPULSE_DOMAIN get automatically managed HTTPS
+# certificates (ACME, including HTTP -> HTTPS redirects on port 80). The domain is
+# injected by docker-compose.prod.yml.
+#
+# Access logging is explicitly discarded so request URLs such as one-time password
+# reset tokens (in query strings) and heartbeat tokens (/api/v1/hb/* paths) cannot be
+# written to proxy logs. The API performs its own token-redacted request logging.
+{$CRONPULSE_DOMAIN} {
+	encode zstd gzip
+
+	log {
+		output discard
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	request_body {
+		max_size 64KB
+	}
+
+	@backend path /api/* /health/*
+	handle @backend {
+		reverse_proxy api:8000 {
+			header_up -Server
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 20s
+				read_timeout 30s
+				write_timeout 30s
+			}
+		}
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+
+		header {
+			Content-Security-Policy "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self'"
+		}
+	}
+}
