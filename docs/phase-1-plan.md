@@ -1,7 +1,11 @@
 # CronPulse — Phase 1: Discovery & Plan
 
-> Status: **Draft for approval.** No application code has been written.
-> Date: 2026-12-15
+> Status: **Delivered through M7 production hardening (2026-12-27).**
+> Plan date: 2026-12-15
+> Delivery addenda: §10–§12. Delivered milestones are recorded in
+> [`docs/milestones/`](milestones/) and the security review in
+> [`docs/threat-model.md`](threat-model.md). Phase 5 k6 load tests remain separate and
+> have not been started.
 
 ---
 
@@ -67,7 +71,8 @@ Python developers, indie hackers, small SaaS teams, and operators of cron jobs, 
 ## 2. Smallest useful MVP
 
 ### In scope
-- Single-user accounts (no organizations or teams).
+- Single-user accounts (no organizations or teams), per-user monitor cap (default 100,
+  race-safe; delivered in M7), and password reset via email (delivered in M7).
 - Interval-based schedules only: `interval_seconds` + `grace_seconds`.
 - Heartbeat URL used by curl or a tiny Python SDK helper (the helper can ship with the backend package in MVP; a standalone PyPI package is post-MVP).
 - Statuses: `pending`, `healthy`, `late`, `failed`, `paused`.
@@ -85,7 +90,7 @@ Python developers, indie hackers, small SaaS teams, and operators of cron jobs, 
 - Teams, RBAC, organizations, SSO/OAuth, API keys for management.
 - Slack, webhooks, SMS, PagerDuty.
 - Reminder/repeat notifications (one alert per incident in MVP).
-- Password reset, email verification, MFA, account deletion (see approval decisions).
+- Email verification, MFA, account deletion (password reset was added in M7 — see §12).
 - Per-user notification email editing, billing, audit logs, data export.
 - AI failure analysis (Phase 6, only after core is stable and reviewed).
 - OpenTelemetry tracing, Kubernetes manifests, multi-region/high availability.
@@ -189,19 +194,23 @@ Deadline rule: after a terminal signal (`success`/`fail`), `next_due_at = signal
 - **Heartbeat secrets:** `cp_hb_` + 32 random bytes (256 bits). Returned **once** at create/rotate as a full URL; only SHA-256 hash stored. Never in list/detail responses, logs, emails, or metrics. Rotate invalidates immediately. Full URL responses use `Cache-Control: no-store`.
 - **Log redaction:** app access logs log route templates, never raw heartbeat paths; proxy access logs disable or redact the heartbeat path prefix; log filters scrub `cp_hb_...` patterns. No request bodies at info level.
 - **Tenant isolation:** every user-facing query is scoped by `user_id`; foreign IDs return `404`; cross-tenant tests for every route.
-- **Rate limiting:** auth failures tracked in Postgres with sliding windows keyed by HMAC of IP/email; register capped per IP; heartbeat uses a bounded, TTL-evicting in-process token bucket plus edge IP limits. Effective per-token limit is per API replica; documented. 429 responses include `Retry-After`.
-- **Other headers:** CSP, HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `frame-ancestors 'none'` at Caddy. OpenAPI docs disabled in production. Request body cap 64 KB.
+- **Rate limiting:** auth failures and password-reset requests tracked in Postgres with sliding windows keyed by HMAC of IP/email; register capped per IP; heartbeat uses a bounded, LRU-evicting in-process token bucket per token (keyed by SHA-256 of token) and per client IP (HMAC-SHA256 keyed by `APP_SECRET_KEY`). Effective per-token limit is per API replica; documented. 429 responses include `Retry-After`.
+- **Password reset (M7):** `cp_pw_` + 256 random bits, SHA-256 hash at rest, 30–60 minute TTL (default 45), single-use, user-row lock ordering, generic `202` forgot response with `no-store` and no account enumeration, per-email/per-IP request throttling and per-IP reset throttling, all sessions revoked on reset, reset emails queued through the existing outbox with body scrubbing on sent/cancelled/failed/stale-lock failure, and token/email redaction in logs and templates.
+- **Per-user monitor cap (M7):** `MAX_MONITORS_PER_USER` default 100; creation locks the owner user row and counts in the same transaction so concurrent requests cannot exceed the cap; `409 monitor_limit_reached` with the limit in details.
+- **Other headers:** CSP, HSTS (production, at both Caddy and API middleware), `X-Content-Type-Options`, `Referrer-Policy`, `frame-ancestors 'none'` at Caddy; production `__Host-` cookie prefixes. OpenAPI docs disabled in production. Request body cap 64 KB at API and Caddy.
 
 ### 3.7 Observability and operations
 
 - **Health:** `GET /health/live` (process responsive), `GET /health/ready` (DB reachable, migrations at head, not shutting down). API returns 503 while draining.
 - **Logs:** JSON lines, UTC timestamps, request ID, service, route, status, duration. No tokens, cookies, passwords, emails, or failure messages. Worker logs transitions and delivery outcomes with monitor ID only.
-- **Metrics:** `/metrics` on an internal port (not public): HTTP request counts/latency by route template, heartbeat outcomes, due backlog/detection lag, alert counts, outbox pending/oldest age, delivery results, connection pool usage. No monitor/user IDs or tokens as labels.
+- **Metrics (M7):** `/metrics` on an internal container port (default `9100`, not published by Compose or proxied by Caddy), stdlib-only process-local Prometheus text registry. HTTP request counts/latency by route template (`unmatched` fallback, normalized `OTHER` method), heartbeat outcomes, due backlog/detection lag, notification enqueue/delivery, outbox pending/oldest age, DB pool states, and retention deletions. Fixed bounded labels only; no monitor/user IDs, emails, tokens, or raw paths.
 - **OpenTelemetry:** deferred. Single service + one worker + Postgres does not justify tracing infrastructure yet; logs, request IDs, and Prometheus cover MVP diagnosis.
 - **DB resilience:** SQLAlchemy async + psycopg 3, pooled connections with pre-ping/recycle/timeouts, `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`. Pool sizes documented against Postgres `max_connections`.
-- **Graceful shutdown:** API flips readiness to 503, stops accepting, drains in-flight requests, closes pool within Compose stop grace period (30s). Worker stops claiming, finishes the current batch/email send within bounded SMTP timeouts, closes pool. Stale outbox locks are reclaimed later.
-- **Migrations:** Alembic only; never `create_all` in production. Entrypoint does not auto-migrate; CD runs `alembic upgrade head` once before rollout. Readiness requires schema at head.
-- **Config:** Pydantic Settings from env; production fails fast on missing/short secrets, missing SMTP/APP_BASE_URL, or console email backend.
+- **Graceful shutdown (M7):** API flips readiness to 503 on SIGTERM/SIGINT (`CronPulseServer.handle_exit` sets `app.state.shutting_down`), stops accepting, drains in-flight requests within `GRACEFUL_SHUTDOWN_SECONDS` (default 20) and Compose allows 30 s before SIGKILL; metrics server and pool close on exit. Worker stops loops on stop_event, finishes the current iteration/email within bounded SMTP timeouts, releases claimed-but-unsent outbox rows back to pending, closes metrics server and pool. Uvicorn access logs, server/date headers, and proxy-header handling disabled at server layer (application trusted-proxy middleware handles `X-Forwarded-For`).
+- **Retention (M7):** worker loop (startup + every `RETENTION_INTERVAL_SECONDS`, default 3600) deletes executions older than `EXECUTION_RETENTION_DAYS` (default 30), expired sessions, rate-limit events older than 24 h, and expired/stale password-reset tokens in batches of 5,000 (up to 20 batches per resource per run, one transaction per batch). Terminal notification pruning remains in the outbox loop.
+- **Migrations:** Alembic only; never `create_all` in production. Entrypoint does not auto-migrate; the production Compose `migrate` one-shot service runs `alembic upgrade head` once before rollout and gates API/worker startup. Readiness requires schema at head. CI runs `alembic upgrade head` then `alembic check`.
+- **Config:** Pydantic Settings from env; production fails fast on missing/short secrets, missing SMTP/APP_BASE_URL, console email backend, unencrypted SMTP, non-HTTPS base URL, insecure cookie override, or non-psycopg DB URL. Production Compose uses required `${VAR:?}` interpolation.
+- **Production deployment (M7):** `docker-compose.prod.yml` (PostgreSQL 17, migrate gate, API, worker, Caddy) publishes only Caddy 80/443; no DB/API/metrics host ports. `frontend/Caddyfile.prod` provides automatic HTTPS for `CRONPULSE_DOMAIN`, HSTS, security headers, 64 KiB body cap, proxy timeouts, discarded access logs, and a loopback health responder. `deploy/backup.sh` / `deploy/restore.sh` provide verified custom-format `pg_dump` backups and transactional restores with rehearsal support; runbook in `docs/runbook.md`.
 
 ### 3.8 Planned repository layout
 
@@ -317,12 +326,12 @@ Index: `(monitor_id, opened_at DESC, id DESC)`.
 | id | bigint identity PK |
 | dedupe_key | text NOT NULL UNIQUE, e.g. `incident:{id}:alert` / `incident:{id}:recovery` |
 | user_id | UUID NOT NULL → users ON DELETE CASCADE |
-| monitor_id | UUID NOT NULL → monitors ON DELETE CASCADE |
-| incident_id | bigint NOT NULL → incidents ON DELETE CASCADE |
-| kind | text NOT NULL, CHECK IN (missed, failure, recovery) |
+| monitor_id | UUID NULL → monitors ON DELETE CASCADE (NULL only for password_reset) |
+| incident_id | bigint NULL → incidents ON DELETE CASCADE (NULL only for password_reset) |
+| kind | text NOT NULL, CHECK IN (missed, failure, recovery, password_reset) |
 | recipient_email | varchar(320) NOT NULL (snapshot; always account email) |
 | subject | varchar(255) NOT NULL, sanitized |
-| body_text, body_html | text NOT NULL, rendered and escaped |
+| body_text, body_html | text NOT NULL, rendered and escaped; scrubbed to empty for password_reset terminal states |
 | status | text NOT NULL, CHECK IN (pending, sending, sent, failed, cancelled) |
 | attempts | integer NOT NULL DEFAULT 0 |
 | max_attempts | integer NOT NULL DEFAULT 5 |
@@ -332,8 +341,13 @@ Index: `(monitor_id, opened_at DESC, id DESC)`.
 | last_error | varchar(1000) NULL, sanitized |
 | created_at, updated_at | timestamptz NOT NULL |
 
-Indexes: `(status, next_attempt_at, id)` for claiming; `(monitor_id, created_at DESC)` for optional history.
-Storing rendered content snapshots the alert at incident time; it contains no secrets. Rows are cancelled on pause/delete and pruned after 30 days.
+Constraint `ck_notifications_target_consistent`: password_reset rows have both target columns
+NULL; incident kinds have both NOT NULL (added in `0007_password_reset`).
+Indexes: `(status, next_attempt_at, id)` for claiming; `(monitor_id, created_at DESC)` for
+optional history. Storing rendered content snapshots the alert at incident time; alert rows
+contain no secrets. Password-reset rows contain a one-time reset link until delivered,
+cancelled, or terminally failed, at which point bodies are scrubbed. Rows are cancelled on
+pause/delete or superseded reset, and terminal rows are pruned after 30 days.
 
 ### `rate_limit_events` (auth throttling)
 | Column | Type / constraint |
@@ -342,11 +356,30 @@ Storing rendered content snapshots the alert at incident time; it contains no se
 | key_hash | bytea NOT NULL (HMAC-SHA256 of normalized email and/or client IP) |
 | occurred_at | timestamptz NOT NULL |
 
-Index `(key_hash, occurred_at DESC)`. Cleanup deletes rows older than 24h. Heartbeat rate limiting is in-process, not stored here.
+Indexes `(key_hash, occurred_at DESC)` and `(occurred_at)` for cleanup. Cleanup deletes rows older than 24h. Heartbeat rate limiting is in-process, not stored here.
+
+### `password_reset_tokens` (added in `0007_password_reset`)
+| Column | Type / constraint |
+|---|---|
+| id | bigint identity PK |
+| user_id | UUID NOT NULL → users ON DELETE CASCADE |
+| token_hash | bytea(32) NOT NULL UNIQUE (SHA-256 of `cp_pw_` token) |
+| expires_at | timestamptz NOT NULL |
+| used_at | timestamptz NULL |
+| created_at | timestamptz NOT NULL DEFAULT now() |
+
+Indexes `(user_id)` and `(expires_at)`. Unused tokens for a user are deleted when a new reset
+is requested; a successful reset marks all unused tokens for the user used and revokes all
+sessions. Expired tokens and tokens used more than 24 hours ago are deleted by retention.
 
 ### Retention
-- Executions older than `EXECUTION_RETENTION_DAYS` (default 30) deleted nightly in batches (5,000) via the worker.
-- Sent/failed/cancelled notifications older than 30 days pruned. Incidents are kept until monitor deletion (small table).
+- Executions older than `EXECUTION_RETENTION_DAYS` (default 30) are deleted by the worker
+  retention loop in batches of 5,000 (hourly by default, committing each batch, up to 20
+  batches per resource per run).
+- Expired sessions, rate-limit events older than 24 hours, and expired/stale password-reset
+  tokens are swept by the same retention loop.
+- Sent/failed/cancelled notifications older than `NOTIFICATION_RETENTION_DAYS` (default 30)
+  are pruned by the outbox loop. Incidents are kept until monitor deletion (small table).
 - **Uptime metric definition:** "7-day run success rate" = succeeded / (succeeded + failed + abandoned) terminal executions started in the last 7 days; `null` shown as "—" if no runs. Missed incidents are reported separately as a count, so the metric is not mislabeled as schedule availability.
 
 ### Deliberately absent tables
@@ -418,8 +451,10 @@ Base path `/api/v1`. JSON only. Management endpoints use session cookie + CSRF h
 | Sessions | Theft via XSS, fixation, CSRF, replay after logout | 256-bit tokens; SHA-256 hash at rest; HttpOnly/Secure/SameSite; new token each login; expiry + revocation; CSRF header + Origin; CSP; no localStorage tokens. |
 | Heartbeat secret | Leak via proxy/access logs, git repos, emails, browser history; brute force | 256-bit random; hash at rest; one-time display; rotate; log path redaction in API and Caddy; never in emails/UI lists/metrics; TLS; rate limits. Accepted residual risk: capability URLs can be copied by anyone holding them. |
 | Tenant isolation | IDOR / cross-user data access via guessed IDs | UUIDs; every query scoped by `user_id`; 404 for foreign IDs; integration tests covering every route. |
-| Heartbeat abuse | Spam alerts, DB flooding, CPU exhaustion | Per-token + per-IP bounded token-bucket limiters; body limits; execution/message caps; Caddy edge IP limits; per-user monitor cap? (config constant, default 100, to be confirmed). |
-| Alert spam / email relay | Inbox flooding, becoming a spam source | Recipient is always account email; per-monitor cooldown; incident dedupe; outbox retry cap; email content escaped; no user-provided headers. |
+| Heartbeat abuse | Spam alerts, DB flooding, CPU exhaustion | Per-token + per-IP bounded LRU token-bucket limiters (in-process, per replica; residual risk documented); 64 KB body limits; execution/message caps; Caddy body cap/timeouts; per-user monitor cap default 100 enforced race-safely (M7). |
+| Password reset abuse | Account enumeration, email bombing, token guessing/replay, session hijack | Generic `202` with `no-store`; per-email/per-IP throttling; 256-bit `cp_pw_` tokens hashed SHA-256 at rest; 30–60 min single-use expiry; user-row lock ordering; superseding cancels old tokens and pending reset emails; reset revokes all sessions and clears cookies; reset email bodies scrubbed on terminal states; logs/templates redact emails and tokens; Caddy access logs discarded; SPA strips `?token=` from history; reset email rows constrained to null monitor/incident. |
+| Metrics exposure | Secret/tenant leakage, cardinality memory growth | Metrics only on internal port 9100, never published or proxied; GET/HEAD `/metrics` only; fixed bounded labels (route templates, normalized method, fixed enums); no IDs/emails/tokens/raw paths; tests assert label exclusion and unmatched-route collapse. |
+| Alert spam / email relay | Inbox flooding, becoming a spam source | Recipient is always account email; per-monitor cooldown; incident dedupe; outbox retry cap; email content escaped; no user-provided headers; reset emails carry only a one-time reset link. |
 | SQL injection | Data theft/modification | SQLAlchemy parameterized queries; no raw SQL string interpolation; whitelisted filters; strict Pydantic validation. |
 | Validation / injection | Stored XSS in monitor name/failure message; SMTP header injection | React auto-escaping; HTML-escape in emails; CR/LF stripped from subjects; length limits; no `dangerouslySetInnerHTML`. |
 | DoS on API | Pool exhaustion, long queries, unbounded keys | Statement/lock/pool timeouts; pagination max; batch limits; bounded TTL limiter; Caddy timeouts/body cap; DB indexes for all hot queries. |
@@ -428,9 +463,9 @@ Base path `/api/v1`. JSON only. Management endpoints use session cookie + CSRF h
 | Clock skew / DST | False late alerts | DB `now()` only; UTC `timestamptz`; client timestamps ignored; NTP operational requirement. |
 | Secret/config leakage | DB/SMTP/session secrets in repo or logs | `.env` not committed, `.env.example` placeholders only; prod config validation and fail-fast; sanitized errors; structured logs exclude secrets. |
 | Supply chain / container | Vulnerable deps, root container | Lockfiles, minimal pinned images, non-root containers, CI audit, minimal npm deps, no unnecessary services. |
-| Deletion / privacy | Data lingering | Hard cascade delete; short retention windows; logs exclude emails/messages; backups documented. |
+| Deletion / privacy | Data lingering | Hard cascade delete; short retention windows (executions, sessions, rate-limit events, reset tokens, terminal notifications); logs exclude emails/messages/tokens; backups documented and operator-encrypted. |
 
-Residual risks explicitly accepted for MVP: no MFA, no email verification/password reset, single-user accounts, at-least-once email duplicate window, in-process heartbeat limiter is per replica, single-host Compose is not highly available, no application-level field encryption.
+Residual risks explicitly accepted for MVP: no MFA or email verification, single-user accounts, at-least-once email duplicate window, in-process heartbeat limiter is per replica with LRU eviction, metrics are process-local and rely on internal network isolation, single-host Compose is not highly available, backups are unencrypted logical dumps that operators must copy off-host and encrypt, no application-level field encryption. The M7 review with change-specific analysis is in [`threat-model.md`](threat-model.md).
 
 ---
 
@@ -447,7 +482,7 @@ Estimates assume focused full-time implementation with AI assistance; review tur
 | **M4 — Worker, detection & incidents** | Days 6–7 | incidents migration; worker runner with signals; due-sweep with SKIP LOCKED; late transitions/abandonment; alert policy/cooldown; pause/delete edge cases; incident history. | Grace/boundary tests; two-worker race test; restart recovery; no duplicate incidents/alerts; cooldown and recovery tests. |
 | **M5 — Email notifications** | Days 7–8 | notifications outbox migration; SMTP sender + console dev backend; templates; retry/backoff; stale lock recovery; cancel on pause/delete; settings endpoint; alert/recovery tests with fake transport. | Failure, missed, recovery, retry, permanent-error, stale-lock, and cancellation tests pass; no email on silent incidents; HTML/header injection tests. |
 | **M6 — React dashboard** | Days 8–9 | Vite + React + TS app; auth screens, dashboard summary, monitor create (one-time URL reveal), detail/edit, executions and incidents pagination, pause/resume/rotate/delete, notification settings; responsive CSS; Vitest tests; SPA served via Caddy. | User journey works end-to-end in Compose; typecheck, build, frontend tests pass; mobile-width smoke check. |
-| **M7 — Production hardening & docs** | Day 10 | Heartbeat rate limiter, retention cleanup, Prometheus metrics, graceful shutdown, production Compose + Caddy (HTTPS config), migration/backup/restore runbook, threat-model review, README/docs, full CI. | Full suite + CI green; graceful-shutdown and retention tests pass; fresh-volume migration/rollback plan documented; backup/restore rehearsed locally. |
+| **M7 — Production hardening & docs (delivered 2026-12-27)** | Day 10 | Password reset (outbox + tokens + UI), per-user monitor cap 100, heartbeat rate limiter, retention cleanup, Prometheus metrics, graceful shutdown, production Compose + Caddy (automatic HTTPS), migration/backup/restore runbook, threat-model review, README/docs, full CI. | Full suite + CI green; graceful-shutdown and retention tests pass; fresh-volume migration/rollback plan documented; backup/restore rehearsed locally. |
 
 **After MVP (Phase 5, separate approval):** 1–2+ days for k6 scenarios, baseline measurements, bottleneck fixes, and a documented load-test report. AI failure analysis is a later optional phase and only after core reliability is reviewed.
 
@@ -480,9 +515,9 @@ Estimates assume focused full-time implementation with AI assistance; review tur
 8. **Frontend:** Vitest + React Testing Library for auth guard, dashboard rendering, create-monitor one-time secret warning/copy, history pagination, error states; `tsc --noEmit` and production build in CI. Full browser E2E is a manual smoke checklist in MVP.
 
 ### CI (GitHub Actions)
-- Backend job with Postgres service: lint (`ruff`), format check, type check (mypy on core/services or pyright; decide in M0), `pytest` unit + integration, migration check.
+- Backend job with Postgres service: lint (`ruff`), format check, type check (mypy on core/services or pyright; decide in M0), `pytest` unit + integration, migration check (`alembic upgrade head` + `alembic check`).
 - Frontend job: `npm ci`, typecheck, tests, build.
-- Docker build job for backend and frontend images (no push in PR).
+- Docker build job for backend and frontend images (no push in PR), plus Compose config validation (dev and production) and Caddyfile validation.
 - Dependency audit on a schedule; no secrets in CI logs.
 
 ### Load testing (Phase 5, k6)
@@ -503,8 +538,8 @@ Estimates assume focused full-time implementation with AI assistance; review tur
 | D3 | **One open incident + cooldown**: one failure/missed alert per incident, no reminders, silent incidents inside cooldown (default 300s), recovery only after an alerted incident. | Approve | Reminders or cooldown-aware delayed alerts add scheduling state. |
 | D4 | **Heartbeat URL is a bearer secret shown only once** at create/rotate; only its hash is stored. Dashboard never lists it again. | Approve (strongest simple option) | If "view anytime" is required, store the token encrypted at rest with an app key and add an explicit reveal endpoint; that increases breach impact and needs key management. |
 | D5 | **Auth uses opaque server-side session cookies + CSRF**, not JWT. Argon2id passwords. | Approve | JWT + refresh rotation adds signing keys and client token handling. |
-| D6 | **Single-user accounts only** (no teams/orgs); each user has a monitor cap (proposed default 100, configurable). | Approve cap value | Teams require membership/roles and a broader authorization model. |
-| D7 | **No email verification, password reset, or MFA in MVP.** | Approve for private/beta use; add password reset before public onboarding | Password reset can be inserted after M5 using the same outbox/token pattern (~0.5–1 day). MFA adds significant UI and recovery scope. |
+| D6 | **Single-user accounts only** (no teams/orgs); each user has a monitor cap (default 100, configurable; delivered in M7). | Approve cap value | Teams require membership/roles and a broader authorization model. |
+| D7 | **No email verification or MFA in MVP.** Password reset was added in M7 on request (outbox + hashed single-use tokens + forgot/reset UI; see §12). | Approve for private/beta use | Email verification/MFA add significant UI and recovery scope. |
 | D8 | **Pause semantics:** heartbeats during pause are recorded but ignored for health/alerts; resume starts fresh as pending; pause closes incidents without recovery and cancels unsent emails best-effort. | Approve | Alternative: reject pings while paused (409), or preserve health state across pause. |
 | D9 | **Notifications:** SMTP only, account email only, per-monitor toggle; cooldown is deployment config (default 300s); console backend only in development. | Approve | Slack/webhooks need separate integrations and retry semantics. |
 | D10 | **Uptime definition:** 7-day terminal-run success rate = succeeded/(succeeded+failed+abandoned); missed incidents shown separately; raw executions retained 30 days by default. | Approve | Schedule-based uptime needs rollups/expected-slot accounting and longer retention. |
@@ -556,3 +591,58 @@ Estimates assume focused full-time implementation with AI assistance; review tur
   M3 source-CIDR allowlist.
 - Next milestone: **M2 only** (monitor CRUD, one-time heartbeat URL, secret hashing, tenant-
   scoped repository tests). No M2 work has started.
+
+## 12. M7 delivery (2026-12-27)
+
+- M7 is delivered for review; detailed implementation, trade-offs, verification evidence,
+  and limitations are in [`milestones/m7-hardening.md`](milestones/m7-hardening.md). The
+  change-specific security review is in [`threat-model.md`](threat-model.md) and operations
+  procedures in [`runbook.md`](runbook.md).
+- Scope delivered in M7 (beyond the original §7 row, per user request to include all
+  remaining hardening in one pass):
+  - **Password reset end to end**: `POST /api/v1/auth/forgot-password` (generic 202,
+    per-email/per-IP throttling) and `POST /api/v1/auth/reset-password` (single-use hashed
+    `cp_pw_` token, 45-minute default TTL, session revocation, pending reset-email
+    cancellation/scrubbing), reset email via the existing transactional outbox
+    (`notifications.kind = 'password_reset'`, nullable monitor/incident target with a new
+    check constraint), logs/templates/outbox errors redacting reset tokens and emails, and
+    frontend "Forgot password?" → forgot/reset pages with tests.
+  - **Per-user monitor cap**: `MAX_MONITORS_PER_USER` default 100, enforced under a user
+    row lock in the creation transaction; `409 monitor_limit_reached` with the limit in
+    details; concurrent-creation race test.
+  - **Heartbeat rate limiter**: per-token (SHA-256 key) and per-IP (HMAC key) bounded
+    LRU in-process token buckets, 429 `rate_limited` with `Retry-After`, defaults and
+    tests; per-replica residual risk accepted.
+  - **Retention cleanup**: worker loop deleting executions older than
+    `EXECUTION_RETENTION_DAYS` (30), expired sessions, rate-limit events older than 24 h,
+    and expired/stale reset tokens in 5,000-row batches (max 20 batches per resource/run),
+    with retention metrics/logs.
+  - **Prometheus metrics**: stdlib-only registry + internal HTTP server on port 9100
+    (GET/HEAD `/metrics` only, never published/proxied), route-template labels, no
+    IDs/emails/tokens, API and worker metrics, tests.
+  - **Graceful shutdown hardening**: API readiness drains before uvicorn shutdown with
+    bounded `GRACEFUL_SHUTDOWN_SECONDS`; worker releases claimed-unsent outbox rows, stops
+    loops, and disposes servers/engines.
+  - **Production deployment**: `docker-compose.prod.yml` (required secrets, no published
+    DB/API/metrics ports, only Caddy 80/443, pinned network, healthchecks, log rotation,
+    migration gate) and `frontend/Caddyfile.prod` (automatic HTTPS via
+    `CRONPULSE_DOMAIN`, HSTS, security headers, 64 KiB body cap, proxy timeouts, discarded
+    access logs, loopback health response).
+  - **Operations/docs/CI**: `deploy/backup.sh` and `deploy/restore.sh` with local
+    backup/restore rehearsal, `docs/runbook.md` (migration/rollback/fresh volume/backup/
+    restore/metrics/graceful shutdown/secret rotation/incidents), threat-model review,
+    README updates, and CI additions (Alembic upgrade + drift check on a fresh service DB,
+    Compose config validation for both stacks, Caddyfile validation). Migration
+    `0007_password_reset` adds reset tokens, nullable notification targets with the
+    consistent-target check, and the rate-limit event retention index.
+- Local verification performed before commit: backend `ruff check`/`ruff format --check` clean and **244 tests passed**; frontend typecheck
+  clean, **32 tests passed** (10 files), production build succeeded; `alembic check` clean,
+  `0007_password_reset` downgraded and re-applied, and fresh-volume upgrade through all
+  seven revisions verified; dev Compose end-to-end checks passed (forgot/reset via console
+  outbox email, session revocation, old password rejected/new accepted, reuse rejected,
+  log/metrics secret checks, heartbeat 429 burst, retention smoke); backup/restore
+  rehearsal passed (checksum and refusal checks included); production Compose config/Caddy
+  validation and local HTTPS smoke passed. Full CI results are recorded in the M7 milestone
+  document.
+- Phase 5 k6 load tests and the performance report remain separate and have not been
+  started.
